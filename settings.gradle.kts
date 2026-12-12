@@ -19,4 +19,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "MY LIVE TV"
 
-include(":app")
+include(":app"
