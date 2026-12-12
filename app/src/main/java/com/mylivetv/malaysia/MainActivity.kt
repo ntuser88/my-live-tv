@@ -1,7 +1,14 @@
 
 package com.mylivetv.malaysia
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.view.ViewGroup
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -42,20 +49,47 @@ private val Accent = Color(0xFF00C8FF)
 data class Channel(
     val name: String,
     val category: String,
-    val url: String = ""
+    val url: String = "",
+    val pageUrl: String = ""
 )
 
 private val defaultChannels = listOf(
-    Channel("TV1", "Nasional"),
-    Channel("TV2", "Nasional"),
-    Channel("TV Okey", "Nasional"),
-    Channel("TV6", "Nasional"),
-    Channel("Berita RTM", "Berita"),
-    Channel("Sukan RTM", "Sukan"),
-    Channel("TV3", "Hiburan"),
-    Channel("8TV", "Hiburan"),
-    Channel("TV9", "Hiburan"),
-    Channel("Bernama TV", "Berita")
+    Channel(
+        "TV1", "Nasional",
+        pageUrl = "https://rtmklik.rtm.gov.my/live/tv/tv1"
+    ),
+    Channel(
+        "TV2", "Nasional",
+        pageUrl = "https://rtmklik.rtm.gov.my/live/tv/tv2"
+    ),
+    Channel(
+        "TV Okey", "Nasional",
+        pageUrl = "https://rtmklik.rtm.gov.my/live/tv/tvokey"
+    ),
+    Channel(
+        "Berita RTM", "Berita",
+        pageUrl = "https://rtmklik.rtm.gov.my/live/tv/beritartm"
+    ),
+    Channel(
+        "Sukan RTM", "Sukan",
+        pageUrl = "https://rtmklik.rtm.gov.my/live/tv/sukanrtm"
+    ),
+    Channel(
+        "TV3", "Hiburan",
+        pageUrl = "https://browse.tonton.com.my/live/tv3"
+    ),
+    Channel(
+        "8TV", "Hiburan",
+        pageUrl = "https://browse.tonton.com.my/live/8tv"
+    ),
+    Channel(
+        "TV9", "Hiburan",
+        pageUrl = "https://browse.tonton.com.my/live/tv9"
+    ),
+    Channel(
+        "Bernama TV", "Berita",
+        pageUrl = "https://www.youtube.com/watch?v=xhOiKF1eCI0"
+    )
 )
 
 private fun parseM3U(content: String): List<Channel> {
@@ -95,7 +129,7 @@ private suspend fun loadPlaylist(): List<Channel> {
             connection.connectTimeout = 15000
             connection.readTimeout = 20000
             connection.requestMethod = "GET"
-            connection.setRequestProperty("User-Agent", "MY-LIVE-TV/6.0")
+            connection.setRequestProperty("User-Agent", "MY-LIVE-TV/7.0")
 
             if (connection.responseCode !in 200..299) {
                 throw Exception("Kod pelayan: ${connection.responseCode}")
@@ -141,7 +175,6 @@ private fun channelColor(name: String): Color {
         "TV1" -> Color(0xFF1565C0)
         "TV2" -> Color(0xFF7B1FA2)
         "TV Okey" -> Color(0xFF00897B)
-        "TV6" -> Color(0xFFEF6C00)
         "Berita RTM" -> Color(0xFFB71C1C)
         "Sukan RTM" -> Color(0xFF2E7D32)
         "TV3" -> Color(0xFF3949AB)
@@ -210,6 +243,16 @@ fun MyLiveTV() {
     var loaded by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
     var fullscreen by remember { mutableStateOf(false) }
+    var webPageUrl by remember { mutableStateOf("") }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    fun closeWebPlayer() {
+        webViewRef?.stopLoading()
+        webViewRef?.destroy()
+        webViewRef = null
+        webPageUrl = ""
+        currentChannel = null
+    }
 
     fun refreshPlaylist() {
         if (loading) return
@@ -225,17 +268,17 @@ fun MyLiveTV() {
 
                 currentChannel = null
                 fullscreen = false
+                closeWebPlayer()
                 exoPlayer.stop()
 
                 val available = channels.count { it.url.isNotBlank() }
 
                 if (available == 0) {
                     errorMessage =
-                        "Playlist dimuatkan, tetapi belum ada pautan untuk 10 saluran."
+                        "Playlist dimuatkan. Pautan M3U belum tersedia; halaman rasmi boleh dicuba."
                 }
             } catch (e: Exception) {
-                errorMessage =
-                    "Gagal memuat playlist: ${e.message}"
+                errorMessage = "Gagal memuat playlist: ${e.message}"
             } finally {
                 loading = false
             }
@@ -249,6 +292,13 @@ fun MyLiveTV() {
     BackHandler(enabled = currentChannel != null) {
         if (fullscreen) {
             fullscreen = false
+        } else if (webPageUrl.isNotBlank()) {
+            val browser = webViewRef
+            if (browser != null && browser.canGoBack()) {
+                browser.goBack()
+            } else {
+                closeWebPlayer()
+            }
         } else {
             exoPlayer.pause()
             currentChannel = null
@@ -256,43 +306,49 @@ fun MyLiveTV() {
     }
 
     fun playChannel(channel: Channel) {
-        if (channel.url.isBlank()) {
-            errorMessage =
-                "${channel.name}: Pautan siaran belum tersedia."
-            return
-        }
+        errorMessage = ""
 
-        if (channel.url.substringBefore("?").endsWith(".mpd", true)) {
-            errorMessage = "Format DASH belum diaktifkan."
-            return
-        }
+        if (channel.url.isNotBlank()) {
+            if (channel.url.substringBefore("?").endsWith(".mpd", true)) {
+                errorMessage = "Format DASH belum diaktifkan."
+                return
+            }
 
-        try {
-            val mediaItem = MediaItem.Builder()
-                .setUri(channel.url)
-                .apply {
-                    if (channel.url.substringBefore("?")
-                            .endsWith(".m3u8", true)
-                    ) {
-                        setMimeType(MimeTypes.APPLICATION_M3U8)
+            try {
+                closeWebPlayer()
+
+                val mediaItem = MediaItem.Builder()
+                    .setUri(channel.url)
+                    .apply {
+                        if (channel.url.substringBefore("?")
+                                .endsWith(".m3u8", true)
+                        ) {
+                            setMimeType(MimeTypes.APPLICATION_M3U8)
+                        }
                     }
-                }
-                .build()
+                    .build()
 
-            exoPlayer.setMediaItem(mediaItem)
-            exoPlayer.prepare()
-            exoPlayer.play()
+                exoPlayer.setMediaItem(mediaItem)
+                exoPlayer.prepare()
+                exoPlayer.play()
 
-            currentChannel = channel
+                currentChannel = channel
+                fullscreen = false
+            } catch (e: Exception) {
+                errorMessage = "Ralat pemain: ${e.message}"
+            }
+        } else if (channel.pageUrl.isNotBlank()) {
+            exoPlayer.pause()
             fullscreen = false
-            errorMessage = ""
-        } catch (e: Exception) {
-            errorMessage = "Ralat pemain: ${e.message}"
+            currentChannel = channel
+            webPageUrl = channel.pageUrl
+        } else {
+            errorMessage = "${channel.name}: Sumber siaran belum tersedia."
         }
     }
 
     MaterialTheme {
-        if (fullscreen && currentChannel != null) {
+        if (fullscreen && currentChannel != null && webPageUrl.isBlank()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -300,10 +356,12 @@ fun MyLiveTV() {
             ) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
-                    factory = { PlayerView(it).apply {
-                        player = exoPlayer
-                        useController = true
-                    } },
+                    factory = {
+                        PlayerView(it).apply {
+                            player = exoPlayer
+                            useController = true
+                        }
+                    },
                     update = { it.player = exoPlayer }
                 )
 
@@ -390,7 +448,7 @@ fun MyLiveTV() {
                             )
 
                             Text(
-                                "Sistem IPTV Malaysia",
+                                "Sistem IPTV Malaysia • Versi 7.0",
                                 color = Color.LightGray,
                                 fontSize = 14.sp
                             )
@@ -418,8 +476,8 @@ fun MyLiveTV() {
 
                     Text(
                         if (loaded)
-                            "$availableCount daripada 10 saluran mempunyai pautan"
-                        else "10 saluran tersedia dalam senarai",
+                            "$availableCount daripada 9 saluran mempunyai pautan M3U"
+                        else "9 saluran tersedia dalam senarai",
                         color = Color(0xFF65E6A5),
                         fontSize = 13.sp
                     )
@@ -442,33 +500,125 @@ fun MyLiveTV() {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                "Sedang dimainkan: ${currentChannel?.name}",
+                                "Sedang dibuka: ${currentChannel?.name}",
                                 color = Accent,
                                 fontWeight = FontWeight.Bold
                             )
 
-                            Button(
-                                onClick = { fullscreen = true }
-                            ) {
-                                Text("Skrin Penuh")
+                            Row {
+                                if (webPageUrl.isNotBlank()) {
+                                    TextButton(
+                                        onClick = {
+                                            try {
+                                                context.startActivity(
+                                                    Intent(
+                                                        Intent.ACTION_VIEW,
+                                                        Uri.parse(webPageUrl)
+                                                    )
+                                                )
+                                            } catch (_: Exception) {
+                                                errorMessage =
+                                                    "Tiada aplikasi untuk membuka pautan ini."
+                                            }
+                                        }
+                                    ) {
+                                        Text("Buka Luar")
+                                    }
+                                }
+
+                                Button(
+                                    onClick = {
+                                        if (webPageUrl.isNotBlank()) {
+                                            closeWebPlayer()
+                                        } else {
+                                            fullscreen = true
+                                        }
+                                    }
+                                ) {
+                                    Text(
+                                        if (webPageUrl.isNotBlank())
+                                            "Tutup"
+                                        else "Skrin Penuh"
+                                    )
+                                }
                             }
                         }
 
                         Spacer(Modifier.height(8.dp))
 
-                        AndroidView(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(220.dp)
-                                .background(Color.Black),
-                            factory = {
-                                PlayerView(it).apply {
-                                    player = exoPlayer
-                                    useController = true
+                        if (webPageUrl.isNotBlank()) {
+                            AndroidView(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(360.dp)
+                                    .background(Color.Black),
+                                factory = { viewContext ->
+                                    WebView(viewContext).apply {
+                                        webViewRef = this
+
+                                        settings.javaScriptEnabled = true
+                                        settings.domStorageEnabled = true
+                                        settings.mediaPlaybackRequiresUserGesture = false
+                                        settings.loadsImagesAutomatically = true
+                                        settings.javaScriptCanOpenWindowsAutomatically = true
+                                        settings.setSupportMultipleWindows(false)
+
+                                        webChromeClient = WebChromeClient()
+
+                                        webViewClient = object : WebViewClient() {
+                                            override fun shouldOverrideUrlLoading(
+                                                view: WebView?,
+                                                request: WebResourceRequest?
+                                            ): Boolean {
+                                                val target =
+                                                    request?.url?.toString() ?: return false
+
+                                                return if (
+                                                    target.startsWith("http://") ||
+                                                    target.startsWith("https://")
+                                                ) {
+                                                    false
+                                                } else {
+                                                    try {
+                                                        context.startActivity(
+                                                            Intent(
+                                                                Intent.ACTION_VIEW,
+                                                                Uri.parse(target)
+                                                            )
+                                                        )
+                                                    } catch (_: Exception) {
+                                                    }
+                                                    true
+                                                }
+                                            }
+                                        }
+
+                                        loadUrl(webPageUrl)
+                                    }
+                                },
+                                update = { view ->
+                                    webViewRef = view
+                                    if (view.tag != webPageUrl) {
+                                        view.tag = webPageUrl
+                                        view.loadUrl(webPageUrl)
+                                    }
                                 }
-                            },
-                            update = { it.player = exoPlayer }
-                        )
+                            )
+                        } else {
+                            AndroidView(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(220.dp)
+                                    .background(Color.Black),
+                                factory = {
+                                    PlayerView(it).apply {
+                                        player = exoPlayer
+                                        useController = true
+                                    }
+                                },
+                                update = { it.player = exoPlayer }
+                            )
+                        }
                     }
 
                     Spacer(Modifier.height(14.dp))
@@ -533,9 +683,9 @@ fun MyLiveTV() {
                                 Spacer(Modifier.height(5.dp))
 
                                 Text(
-                                    if (channel.url.isBlank())
-                                        "Belum tersedia"
-                                    else "Pautan tersedia",
+                                    if (channel.url.isNotBlank())
+                                        "Pautan M3U"
+                                    else "Halaman rasmi",
                                     color = if (channel.url.isBlank())
                                         Color.LightGray
                                     else Color(0xFF65E6A5),
