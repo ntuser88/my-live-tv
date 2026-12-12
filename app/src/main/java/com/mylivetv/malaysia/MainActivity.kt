@@ -20,6 +20,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,13 +60,13 @@ private const val DEFAULT_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 " +
     "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
-private val DarkBg = Color(0xFF090E1A)
-private val CardBg = Color(0xFF172238)
-private val Accent = Color(0xFF00C8FF)
-private val SelectedChannelBg = Color(0xFF087FA5)
-private val SelectedChannelBorder = Color(0xFF80E5FF)
-private val FocusChannelBg = Color(0xFF00C8FF)
-private val FocusChannelBorder = Color.White
+private val DarkBg = Color(0xFF070B16)
+private val CardBg = Color(0xFF151F32)
+private val Accent = Color(0xFF19C8F5)
+private val SelectedChannelBg = Color(0xFF123B55)
+private val SelectedChannelBorder = Color(0xFF19C8F5)
+private val FocusChannelBg = Color(0xFF17617D)
+private val FocusChannelBorder = Color(0xFF8BE8FF)
 
 data class Channel(
     val name: String,
@@ -89,17 +90,14 @@ private val defaultChannels = listOf(
         pageUrl = "https://rtmklik.rtm.gov.my/live/tv/sukanrtm"),
     Channel("TV6", "Nasional",
         pageUrl = "https://rtmklik.rtm.gov.my/"),
-
     Channel("TV3", "Hiburan",
         pageUrl = "https://tvmalay.my/tv3/"),
     Channel("8TV", "Hiburan",
         pageUrl = "https://browse.tonton.com.my/live/8tv"),
     Channel("TV9", "Hiburan",
         pageUrl = "https://browse.tonton.com.my/live/tv9"),
-
     Channel("Bernama TV", "Berita",
         pageUrl = "https://www.youtube.com/watch?v=xhOiKF1eCI0"),
-
     Channel("Awesome TV", "Hiburan",
         pageUrl = "https://awesometv.my/livetv"),
     Channel("TV AlHijrah", "Nasional"),
@@ -354,15 +352,20 @@ private fun ChannelLogo(
         modifier = Modifier
             .size(size)
             .background(
-                channelColor(channel.name),
-                RoundedCornerShape(12.dp)
+                Color(0xFF202D43),
+                RoundedCornerShape(14.dp)
+            )
+            .border(
+                1.dp,
+                Color(0xFF344862),
+                RoundedCornerShape(14.dp)
             ),
         contentAlignment = Alignment.Center
     ) {
         Text(
             channelInitial(channel.name),
             color = Color.White,
-            fontSize = if (channel.name.length > 7) 9.sp else 16.sp,
+            fontSize = if (channelInitial(channel.name).length > 6) 8.sp else 15.sp,
             fontWeight = FontWeight.ExtraBold
         )
     }
@@ -399,7 +402,6 @@ private fun WebChannelView(
                     displayZoomControls = false
                 }
 
-                // Pembetulan: tiada lagi this@WebChannelView
                 val webViewInstance = this
 
                 CookieManager.getInstance().setAcceptCookie(true)
@@ -739,28 +741,37 @@ fun MyLiveTV() {
 
                 Column(
                     modifier = Modifier
-                        .width(175.dp)
+                        .width(190.dp)
                         .fillMaxHeight()
-                        .background(Color(0xFF101A2D))
+                        .background(Color(0xFF0D1729))
                         .padding(12.dp)
                 ) {
                     Text(
                         "MY LIVE TV",
                         color = Accent,
-                        fontSize = 19.sp,
+                        fontSize = 20.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
 
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(5.dp))
 
                     Text(
-                        "SEMUA SALURAN",
-                        color = Color.LightGray,
+                        "MALAYSIA • LIVE STREAM",
+                        color = Color(0xFF8B9BB3),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    Spacer(Modifier.height(18.dp))
+
+                    Text(
+                        "SALURAN TV",
+                        color = Color(0xFF8B9BB3),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
                     )
 
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(10.dp))
 
                     Column(
                         modifier = Modifier
@@ -783,19 +794,23 @@ fun MyLiveTV() {
                                 else -> CardBg
                             }
 
-                            val itemBorder = when {
-                                focused -> FocusChannelBorder
-                                selected -> SelectedChannelBorder
-                                else -> Color.Transparent
-                            }
-
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(bottom = 8.dp)
+                                    .padding(bottom = 9.dp)
                                     .background(
                                         itemBackground,
-                                        RoundedCornerShape(10.dp)
+                                        RoundedCornerShape(14.dp)
+                                    )
+                                    .then(
+                                        if (focused || selected) {
+                                            Modifier.border(
+                                                1.5.dp,
+                                                if (focused) FocusChannelBorder
+                                                else SelectedChannelBorder,
+                                                RoundedCornerShape(14.dp)
+                                            )
+                                        } else Modifier
                                     )
                                     .onFocusChanged {
                                         focused = it.isFocused
@@ -804,21 +819,12 @@ fun MyLiveTV() {
                                     .clickable {
                                         playChannel(channel)
                                     }
-                                    .then(
-                                        if (focused || selected) {
-                                            Modifier.padding(2.dp)
-                                                .background(
-                                                    itemBorder,
-                                                    RoundedCornerShape(9.dp)
-                                                )
-                                        } else Modifier
-                                    )
-                                    .padding(8.dp),
+                                    .padding(9.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 ChannelLogo(channel, 42.dp)
 
-                                Spacer(Modifier.width(9.dp))
+                                Spacer(Modifier.width(10.dp))
 
                                 Column(
                                     modifier = Modifier.weight(1f)
@@ -827,16 +833,17 @@ fun MyLiveTV() {
                                         channel.name,
                                         color = Color.White,
                                         fontSize = 12.sp,
-                                        fontWeight = FontWeight.ExtraBold
+                                        fontWeight = FontWeight.Bold
                                     )
 
                                     Text(
                                         if (channel.url.isNotBlank())
-                                            "M3U" else "Web",
+                                            "● M3U STREAM"
+                                        else "● WEB PLAYER",
                                         color = if (channel.url.isNotBlank())
                                             Color(0xFF65E6A5)
-                                        else Color.White,
-                                        fontSize = 9.sp,
+                                        else Color(0xFF91A4C0),
+                                        fontSize = 8.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
@@ -844,8 +851,8 @@ fun MyLiveTV() {
                                 if (selected) {
                                     Text(
                                         "✓",
-                                        color = Color.White,
-                                        fontSize = 20.sp,
+                                        color = Accent,
+                                        fontSize = 18.sp,
                                         fontWeight = FontWeight.ExtraBold
                                     )
                                 }
@@ -858,21 +865,26 @@ fun MyLiveTV() {
                     Button(
                         onClick = { refreshPlaylist() },
                         enabled = !loading,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF123B55)
+                        ),
+                        shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(
-                            if (loading) "Memuat..." else "↻ Refresh",
-                            fontSize = 12.sp
+                            if (loading) "Memuat..." else "↻ REFRESH",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
                         )
                     }
 
                     Text(
                         "${channels.count { it.url.isNotBlank() }}/${channels.size} M3U",
-                        color = Color.LightGray,
+                        color = Color(0xFF8B9BB3),
                         fontSize = 10.sp,
                         modifier = Modifier
                             .align(Alignment.CenterHorizontally)
-                            .padding(top = 6.dp)
+                            .padding(top = 8.dp)
                     )
                 }
 
@@ -881,7 +893,7 @@ fun MyLiveTV() {
                         .weight(1f)
                         .fillMaxHeight()
                         .background(DarkBg)
-                        .padding(16.dp)
+                        .padding(18.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -891,46 +903,90 @@ fun MyLiveTV() {
                         Column {
                             Text(
                                 "MY LIVE TV",
-                                color = Accent,
-                                fontSize = 22.sp,
+                                color = Color.White,
+                                fontSize = 24.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
 
                             Text(
                                 currentChannel?.name
-                                    ?: "Sistem IPTV Malaysia",
-                                color = Color.LightGray,
-                                fontSize = 13.sp
+                                    ?: "Platform Hiburan Malaysia",
+                                color = Color(0xFF8B9BB3),
+                                fontSize = 12.sp
                             )
                         }
 
-                        if (currentChannel != null) {
-                            Button(
-                                onClick = {
-                                    fullscreen = true
-                                    if (webPageUrl.isBlank()) {
-                                        exoPlayer.play()
-                                    }
-                                },
-                                contentPadding = PaddingValues(
-                                    horizontal = 12.dp,
-                                    vertical = 8.dp
-                                )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .background(
+                                        Color(0xFF38202B),
+                                        RoundedCornerShape(20.dp)
+                                    )
+                                    .padding(
+                                        horizontal = 12.dp,
+                                        vertical = 7.dp
+                                    )
                             ) {
-                                Text("⛶ Skrin Penuh", fontSize = 12.sp)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(7.dp)
+                                            .background(
+                                                Color(0xFFFF5252),
+                                                RoundedCornerShape(50)
+                                            )
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        "LIVE TV",
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+
+                            if (currentChannel != null) {
+                                Spacer(Modifier.width(10.dp))
+
+                                Button(
+                                    onClick = {
+                                        fullscreen = true
+                                        if (webPageUrl.isBlank()) {
+                                            exoPlayer.play()
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(
+                                        horizontal = 12.dp,
+                                        vertical = 8.dp
+                                    ),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text("⛶ PENUH", fontSize = 11.sp)
+                                }
                             }
                         }
                     }
 
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(16.dp))
 
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
                             .background(
-                                Color.Black,
-                                RoundedCornerShape(12.dp)
+                                Color(0xFF02050B),
+                                RoundedCornerShape(18.dp)
+                            )
+                            .border(
+                                1.dp,
+                                Color(0xFF24364D),
+                                RoundedCornerShape(18.dp)
                             ),
                         contentAlignment = Alignment.Center
                     ) {
@@ -966,25 +1022,52 @@ fun MyLiveTV() {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(76.dp)
+                                        .background(
+                                            Color(0xFF10263D),
+                                            RoundedCornerShape(24.dp)
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        "▶",
+                                        color = Accent,
+                                        fontSize = 34.sp
+                                    )
+                                }
+
+                                Spacer(Modifier.height(18.dp))
+
                                 Text(
                                     "MY LIVE TV",
-                                    color = Accent,
+                                    color = Color.White,
                                     fontSize = 28.sp,
                                     fontWeight = FontWeight.ExtraBold
                                 )
 
-                                Spacer(Modifier.height(10.dp))
+                                Spacer(Modifier.height(8.dp))
 
                                 Text(
-                                    "Pilih saluran di sebelah kiri",
-                                    color = Color.LightGray,
-                                    fontSize = 14.sp
+                                    "Pilih saluran untuk mula menonton",
+                                    color = Color(0xFF8B9BB3),
+                                    fontSize = 13.sp
+                                )
+
+                                Spacer(Modifier.height(18.dp))
+
+                                Text(
+                                    "14 SALURAN • MALAYSIA",
+                                    color = Accent,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
                         }
                     }
 
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(12.dp))
 
                     if (detectedStreamUrl.isNotBlank()) {
                         Text(
@@ -1037,7 +1120,7 @@ fun MyLiveTV() {
 
                     if (loaded) {
                         Text(
-                            "Playlist berjaya dikemas kini",
+                            "✓ Playlist berjaya dikemas kini",
                             color = Color(0xFF65E6A5),
                             fontSize = 11.sp
                         )
