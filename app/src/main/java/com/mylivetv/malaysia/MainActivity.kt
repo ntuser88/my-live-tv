@@ -15,10 +15,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -196,20 +195,20 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun ChannelLogo(channel: Channel) {
+private fun ChannelLogo(channel: Channel, size: androidx.compose.ui.unit.Dp = 52.dp) {
     Box(
         modifier = Modifier
-            .size(82.dp)
+            .size(size)
             .background(
                 channelColor(channel.name),
-                RoundedCornerShape(14.dp)
+                RoundedCornerShape(12.dp)
             ),
         contentAlignment = Alignment.Center
     ) {
         Text(
             channelInitial(channel.name),
             color = Color.White,
-            fontSize = if (channel.name.length > 7) 12.sp else 21.sp,
+            fontSize = if (channel.name.length > 7) 9.sp else 16.sp,
             fontWeight = FontWeight.ExtraBold
         )
     }
@@ -252,10 +251,6 @@ fun MyLiveTV() {
 
     var currentChannel by remember {
         mutableStateOf<Channel?>(null)
-    }
-
-    var selectedCategory by remember {
-        mutableStateOf("Live TV")
     }
 
     var loading by remember { mutableStateOf(false) }
@@ -308,7 +303,7 @@ fun MyLiveTV() {
         refreshPlaylist()
     }
 
-    BackHandler(enabled = currentChannel != null) {
+    BackHandler(enabled = fullscreen || currentChannel != null) {
         if (fullscreen) {
             fullscreen = false
         } else if (webPageUrl.isNotBlank()) {
@@ -352,45 +347,113 @@ fun MyLiveTV() {
                 exoPlayer.play()
 
                 currentChannel = channel
-                fullscreen = false
+                fullscreen = true
             } catch (e: Exception) {
                 errorMessage = "Ralat pemain: ${e.message}"
             }
         } else if (channel.pageUrl.isNotBlank()) {
+            closeWebPlayer()
             exoPlayer.pause()
-            fullscreen = false
             currentChannel = channel
             webPageUrl = channel.pageUrl
+            fullscreen = true
         } else {
             errorMessage = "${channel.name}: Sumber siaran belum tersedia."
         }
     }
 
     MaterialTheme {
-        if (fullscreen && currentChannel != null && webPageUrl.isBlank()) {
+        if (fullscreen && currentChannel != null) {
+
+            // PAPARAN SKRIN PENUH
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black)
             ) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = {
-                        PlayerView(it).apply {
-                            player = exoPlayer
-                            useController = true
+                if (webPageUrl.isNotBlank()) {
+
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { viewContext ->
+                            WebView(viewContext).apply {
+                                webViewRef = this
+
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.mediaPlaybackRequiresUserGesture = false
+                                settings.loadsImagesAutomatically = true
+                                settings.javaScriptCanOpenWindowsAutomatically = true
+                                settings.setSupportMultipleWindows(false)
+
+                                webChromeClient = WebChromeClient()
+
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        request: WebResourceRequest?
+                                    ): Boolean {
+                                        val target =
+                                            request?.url?.toString() ?: return false
+
+                                        return if (
+                                            target.startsWith("http://") ||
+                                            target.startsWith("https://")
+                                        ) {
+                                            false
+                                        } else {
+                                            try {
+                                                context.startActivity(
+                                                    Intent(
+                                                        Intent.ACTION_VIEW,
+                                                        Uri.parse(target)
+                                                    )
+                                                )
+                                            } catch (_: Exception) {
+                                            }
+                                            true
+                                        }
+                                    }
+                                }
+
+                                tag = webPageUrl
+                                loadUrl(webPageUrl)
+                            }
+                        },
+                        update = { view ->
+                            webViewRef = view
+                            if (view.tag != webPageUrl) {
+                                view.tag = webPageUrl
+                                view.loadUrl(webPageUrl)
+                            }
                         }
-                    },
-                    update = { it.player = exoPlayer }
-                )
+                    )
+
+                } else {
+
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = {
+                            PlayerView(it).apply {
+                                player = exoPlayer
+                                useController = true
+                            }
+                        },
+                        update = {
+                            it.player = exoPlayer
+                        }
+                    )
+                }
 
                 Button(
-                    onClick = { fullscreen = false },
+                    onClick = {
+                        fullscreen = false
+                    },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(16.dp)
                 ) {
-                    Text("Keluar Skrin Penuh")
+                    Text("✕ Keluar")
                 }
 
                 Text(
@@ -401,108 +464,208 @@ fun MyLiveTV() {
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(20.dp)
+                        .background(
+                            Color(0x99000000),
+                            RoundedCornerShape(8.dp)
+                        )
+                        .padding(10.dp)
                 )
             }
+
         } else {
+
+            // PAPARAN MENU UTAMA
             Row(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(DarkBg)
             ) {
+
+                // MENU SALURAN DI SEBELAH KIRI
                 Column(
                     modifier = Modifier
-                        .width(170.dp)
+                        .width(175.dp)
                         .fillMaxHeight()
                         .background(Color(0xFF101A2D))
-                        .padding(16.dp)
+                        .padding(12.dp)
                 ) {
                     Text(
                         "MY LIVE TV",
                         color = Accent,
-                        fontSize = 22.sp,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+
+                    Spacer(Modifier.height(6.dp))
+
+                    Text(
+                        "SEMUA SALURAN",
+                        color = Color.LightGray,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
                     )
 
-                    Spacer(Modifier.height(30.dp))
+                    Spacer(Modifier.height(14.dp))
 
-                    listOf(
-                        "Live TV",
-                        "Nasional",
-                        "Berita",
-                        "Sukan",
-                        "Hiburan"
-                    ).forEach { category ->
-                        Text(
-                            category,
-                            color = if (selectedCategory == category)
-                                Accent else Color.White,
-                            fontSize = 16.sp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    selectedCategory = category
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        channels.forEach { channel ->
+
+                            val selected =
+                                currentChannel?.name == channel.name
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp)
+                                    .background(
+                                        if (selected)
+                                            Color(0xFF203C59)
+                                        else
+                                            CardBg,
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable {
+                                        playChannel(channel)
+                                    }
+                                    .focusable()
+                                    .padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ChannelLogo(channel, 42.dp)
+
+                                Spacer(Modifier.width(9.dp))
+
+                                Column(
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        channel.name,
+                                        color = if (selected)
+                                            Accent else Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+
+                                    Text(
+                                        if (channel.url.isNotBlank())
+                                            "M3U"
+                                        else
+                                            "Web",
+                                        color = if (channel.url.isNotBlank())
+                                            Color(0xFF65E6A5)
+                                        else
+                                            Color.LightGray,
+                                        fontSize = 9.sp
+                                    )
                                 }
-                                .focusable()
-                                .padding(vertical = 13.dp)
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    Button(
+                        onClick = { refreshPlaylist() },
+                        enabled = !loading,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            if (loading) "Memuat..." else "↻ Refresh",
+                            fontSize = 12.sp
                         )
                     }
+
+                    Text(
+                        "${channels.count { it.url.isNotBlank() }}/${channels.size} M3U",
+                        color = Color.LightGray,
+                        fontSize = 10.sp,
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .padding(top = 6.dp)
+                    )
                 }
 
+                // RUANG UTAMA
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(22.dp)
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column {
+                    if (loading) {
+                        CircularProgressIndicator(color = Accent)
+                        Spacer(Modifier.height(14.dp))
+                        Text(
+                            "Memuat playlist...",
+                            color = Color.White
+                        )
+                    } else {
+                        Text(
+                            "MY LIVE TV",
+                            color = Accent,
+                            fontSize = 30.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+
+                        Spacer(Modifier.height(12.dp))
+
+                        if (currentChannel != null) {
+                            ChannelLogo(currentChannel!!, 100.dp)
+
+                            Spacer(Modifier.height(14.dp))
+
                             Text(
-                                "MY LIVE TV",
+                                currentChannel!!.name,
                                 color = Color.White,
-                                fontSize = 26.sp,
+                                fontSize = 23.sp,
                                 fontWeight = FontWeight.Bold
                             )
 
+                            Spacer(Modifier.height(8.dp))
+
                             Text(
-                                "Sistem IPTV Malaysia • Versi 7.0",
+                                "Siaran dijeda daripada paparan skrin penuh.",
                                 color = Color.LightGray,
-                                fontSize = 14.sp
+                                fontSize = 13.sp
+                            )
+
+                            Spacer(Modifier.height(18.dp))
+
+                            Button(
+                                onClick = {
+                                    fullscreen = true
+                                    if (webPageUrl.isBlank()) {
+                                        exoPlayer.play()
+                                    }
+                                }
+                            ) {
+                                Text("▶ Tonton Semula")
+                            }
+                        } else {
+                            Text(
+                                "Sistem IPTV Malaysia",
+                                color = Color.LightGray,
+                                fontSize = 15.sp
+                            )
+
+                            Spacer(Modifier.height(20.dp))
+
+                            Text(
+                                "Pilih saluran TV di menu sebelah kiri untuk mula menonton.",
+                                color = Color.White,
+                                fontSize = 15.sp
                             )
                         }
-
-                        Button(
-                            onClick = { refreshPlaylist() },
-                            enabled = !loading
-                        ) {
-                            Text(if (loading) "Memuat..." else "↻ Refresh")
-                        }
                     }
-
-                    Spacer(Modifier.height(12.dp))
-
-                    if (loading) {
-                        LinearProgressIndicator(
-                            modifier = Modifier.fillMaxWidth(),
-                            color = Accent
-                        )
-                    }
-
-                    val availableCount =
-                        channels.count { it.url.isNotBlank() }
-
-                    Text(
-                        if (loaded)
-                            "$availableCount daripada 9 saluran mempunyai pautan M3U"
-                        else "9 saluran tersedia dalam senarai",
-                        color = Color(0xFF65E6A5),
-                        fontSize = 13.sp
-                    )
 
                     if (errorMessage.isNotBlank()) {
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(20.dp))
+
                         Text(
                             errorMessage,
                             color = Color(0xFFFF8585),
@@ -510,208 +673,13 @@ fun MyLiveTV() {
                         )
                     }
 
-                    if (currentChannel != null) {
+                    if (loaded) {
                         Spacer(Modifier.height(12.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                "Sedang dibuka: ${currentChannel?.name}",
-                                color = Accent,
-                                fontWeight = FontWeight.Bold
-                            )
-
-                            Row {
-                                if (webPageUrl.isNotBlank()) {
-                                    TextButton(
-                                        onClick = {
-                                            try {
-                                                context.startActivity(
-                                                    Intent(
-                                                        Intent.ACTION_VIEW,
-                                                        Uri.parse(webPageUrl)
-                                                    )
-                                                )
-                                            } catch (_: Exception) {
-                                                errorMessage =
-                                                    "Tiada aplikasi untuk membuka pautan ini."
-                                            }
-                                        }
-                                    ) {
-                                        Text("Buka Luar")
-                                    }
-                                }
-
-                                Button(
-                                    onClick = {
-                                        if (webPageUrl.isNotBlank()) {
-                                            closeWebPlayer()
-                                        } else {
-                                            fullscreen = true
-                                        }
-                                    }
-                                ) {
-                                    Text(
-                                        if (webPageUrl.isNotBlank())
-                                            "Tutup"
-                                        else "Skrin Penuh"
-                                    )
-                                }
-                            }
-                        }
-
-                        Spacer(Modifier.height(8.dp))
-
-                        if (webPageUrl.isNotBlank()) {
-                            AndroidView(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(360.dp)
-                                    .background(Color.Black),
-                                factory = { viewContext ->
-                                    WebView(viewContext).apply {
-                                        webViewRef = this
-
-                                        settings.javaScriptEnabled = true
-                                        settings.domStorageEnabled = true
-                                        settings.mediaPlaybackRequiresUserGesture = false
-                                        settings.loadsImagesAutomatically = true
-                                        settings.javaScriptCanOpenWindowsAutomatically = true
-                                        settings.setSupportMultipleWindows(false)
-
-                                        webChromeClient = WebChromeClient()
-
-                                        webViewClient = object : WebViewClient() {
-                                            override fun shouldOverrideUrlLoading(
-                                                view: WebView?,
-                                                request: WebResourceRequest?
-                                            ): Boolean {
-                                                val target =
-                                                    request?.url?.toString() ?: return false
-
-                                                return if (
-                                                    target.startsWith("http://") ||
-                                                    target.startsWith("https://")
-                                                ) {
-                                                    false
-                                                } else {
-                                                    try {
-                                                        context.startActivity(
-                                                            Intent(
-                                                                Intent.ACTION_VIEW,
-                                                                Uri.parse(target)
-                                                            )
-                                                        )
-                                                    } catch (_: Exception) {
-                                                    }
-                                                    true
-                                                }
-                                            }
-                                        }
-
-                                        loadUrl(webPageUrl)
-                                    }
-                                },
-                                update = { view ->
-                                    webViewRef = view
-                                    if (view.tag != webPageUrl) {
-                                        view.tag = webPageUrl
-                                        view.loadUrl(webPageUrl)
-                                    }
-                                }
-                            )
-                        } else {
-                            AndroidView(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(220.dp)
-                                    .background(Color.Black),
-                                factory = {
-                                    PlayerView(it).apply {
-                                        player = exoPlayer
-                                        useController = true
-                                    }
-                                },
-                                update = { it.player = exoPlayer }
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(14.dp))
-
-                    Text(
-                        "Senarai Saluran (${channels.size})",
-                        color = Accent,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-
-                    Spacer(Modifier.height(12.dp))
-
-                    val filteredChannels =
-                        if (selectedCategory == "Live TV") {
-                            channels
-                        } else {
-                            channels.filter {
-                                it.category.equals(selectedCategory, true)
-                            }
-                        }
-
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(3),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        items(filteredChannels, key = { it.name }) { channel ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(
-                                        CardBg,
-                                        RoundedCornerShape(14.dp)
-                                    )
-                                    .clickable {
-                                        playChannel(channel)
-                                    }
-                                    .focusable()
-                                    .padding(12.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                ChannelLogo(channel)
-
-                                Spacer(Modifier.height(10.dp))
-
-                                Text(
-                                    channel.name,
-                                    color = Color.White,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-
-                                Spacer(Modifier.height(5.dp))
-
-                                Text(
-                                    channel.category,
-                                    color = Accent,
-                                    fontSize = 12.sp
-                                )
-
-                                Spacer(Modifier.height(5.dp))
-
-                                Text(
-                                    if (channel.url.isNotBlank())
-                                        "Pautan M3U"
-                                    else "Halaman rasmi",
-                                    color = if (channel.url.isBlank())
-                                        Color.LightGray
-                                    else Color(0xFF65E6A5),
-                                    fontSize = 10.sp
-                                )
-                            }
-                        }
+                        Text(
+                            "Playlist berjaya dikemas kini",
+                            color = Color(0xFF65E6A5),
+                            fontSize = 12.sp
+                        )
                     }
                 }
             }
