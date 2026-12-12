@@ -6,9 +6,11 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
@@ -60,12 +62,10 @@ private const val DEFAULT_USER_AGENT =
 private val DarkBg = Color(0xFF090E1A)
 private val CardBg = Color(0xFF172238)
 private val Accent = Color(0xFF00C8FF)
-
 private val SelectedChannelBg = Color(0xFF087FA5)
 private val SelectedChannelBorder = Color(0xFF80E5FF)
-
 private val FocusChannelBg = Color(0xFF00C8FF)
-private val FocusChannelBorder = Color(0xFFFFFFFF)
+private val FocusChannelBorder = Color.White
 
 data class Channel(
     val name: String,
@@ -87,12 +87,10 @@ private val defaultChannels = listOf(
         pageUrl = "https://rtmklik.rtm.gov.my/live/tv/beritartm"),
     Channel("Sukan RTM", "Sukan",
         pageUrl = "https://rtmklik.rtm.gov.my/live/tv/sukanrtm"),
-
-    // SALURAN TAMBAHAN RTM
     Channel("TV6", "Nasional",
         pageUrl = "https://rtmklik.rtm.gov.my/"),
 
-    // SALURAN MEDIA PRIMA
+    // MEDIA PRIMA
     Channel("TV3", "Hiburan",
         pageUrl = "https://tvmalay.my/tv3/"),
     Channel("8TV", "Hiburan",
@@ -100,11 +98,11 @@ private val defaultChannels = listOf(
     Channel("TV9", "Hiburan",
         pageUrl = "https://browse.tonton.com.my/live/tv9"),
 
-    // SALURAN BERITA
+    // BERITA
     Channel("Bernama TV", "Berita",
         pageUrl = "https://www.youtube.com/watch?v=xhOiKF1eCI0"),
 
-    // SALURAN TAMBAHAN MALAYSIA
+    // SALURAN TAMBAHAN
     Channel("Awesome TV", "Hiburan",
         pageUrl = "https://awesometv.my/livetv"),
     Channel("TV AlHijrah", "Nasional"),
@@ -112,15 +110,12 @@ private val defaultChannels = listOf(
     Channel("Suke TV", "Hiburan")
 )
 
-// BACA NAMA SALURAN TANPA LABEL TAMBAHAN
 private fun cleanChannelName(name: String): String {
     return name.substringBefore(" [").trim()
 }
 
-// PARSE PLAYLIST M3U DAN ARAHAN EXTVLCOPT
 private fun parseM3U(content: String): List<Channel> {
     val result = mutableListOf<Channel>()
-
     var name = ""
     var userAgent = ""
     var referrer = ""
@@ -131,7 +126,8 @@ private fun parseM3U(content: String): List<Channel> {
         when {
             line.startsWith("#EXTVLCOPT:", true) -> {
                 val option = line.substringAfter(":")
-                val key = option.substringBefore("=").trim().lowercase()
+                val key = option.substringBefore("=")
+                    .trim().lowercase()
                 val value = option.substringAfter("=", "").trim()
 
                 when (key) {
@@ -179,7 +175,9 @@ private suspend fun loadPlaylist(): List<Channel> {
             connection.connectTimeout = 15000
             connection.readTimeout = 20000
             connection.requestMethod = "GET"
-            connection.setRequestProperty("User-Agent", "MY-LIVE-TV/7.0")
+            connection.setRequestProperty(
+                "User-Agent", "MY-LIVE-TV/7.0"
+            )
 
             if (connection.responseCode !in 200..299) {
                 throw Exception("Kod pelayan: ${connection.responseCode}")
@@ -200,7 +198,6 @@ private suspend fun loadPlaylist(): List<Channel> {
     }
 }
 
-// PADANKAN PLAYLIST DENGAN SENARAI SALURAN APLIKASI
 private fun mergeChannels(playlist: List<Channel>): List<Channel> {
     return defaultChannels.map { default ->
         val match = playlist.firstOrNull {
@@ -222,7 +219,6 @@ private fun mergeChannels(playlist: List<Channel>): List<Channel> {
     }
 }
 
-// BINA HEADER KHUSUS UNTUK SETIAP SALURAN
 private fun createChannelMediaSource(
     context: android.content.Context,
     channel: Channel
@@ -270,9 +266,7 @@ private fun createChannelMediaSource(
     return mediaSourceFactory.createMediaSource(mediaItem)
 }
 
-// DIAGNOSTIK RALAT EXOPLAYER
 private fun formatPlaybackError(error: PlaybackException): String {
-
     var cause: Throwable? = error
 
     while (cause != null) {
@@ -284,22 +278,20 @@ private fun formatPlaybackError(error: PlaybackException): String {
                     401 -> "HTTP 401: Pelayan memerlukan pengesahan."
                     403 -> "HTTP 403: Akses ditolak oleh pelayan."
                     404 -> "HTTP 404: Pautan siaran tidak dijumpai."
-                    408 -> "HTTP 408: Sambungan mengambil masa terlalu lama."
+                    408 -> "HTTP 408: Sambungan terlalu lama."
                     429 -> "HTTP 429: Terlalu banyak permintaan."
                     in 500..599 ->
-                        "HTTP ${currentCause.responseCode}: Pelayan mengalami masalah."
+                        "HTTP ${currentCause.responseCode}: Masalah pelayan."
                     else ->
                         "HTTP ${currentCause.responseCode}: Permintaan gagal."
                 }
             }
 
-            is SocketTimeoutException -> {
+            is SocketTimeoutException ->
                 return "TIMEOUT: Pelayan tidak memberi respons."
-            }
 
-            is ParserException -> {
-                return "FORMAT: Format video atau playlist tidak dapat dibaca."
-            }
+            is ParserException ->
+                return "FORMAT: Format video tidak dapat dibaca."
         }
 
         cause = currentCause.cause
@@ -309,7 +301,6 @@ private fun formatPlaybackError(error: PlaybackException): String {
         (error.message ?: "Tidak diketahui")
 }
 
-// LOGO SALURAN
 private fun channelInitial(name: String): String {
     return when (name) {
         "TV Okey" -> "OKEY"
@@ -324,7 +315,6 @@ private fun channelInitial(name: String): String {
     }
 }
 
-// WARNA LOGO SALURAN
 private fun channelColor(name: String): Color {
     return when (name) {
         "TV1" -> Color(0xFF1565C0)
@@ -377,7 +367,7 @@ private fun ChannelLogo(
     }
 }
 
-// WEBVIEW DENGAN PENGESAN PAUTAN VIDEO
+// WEBVIEW DALAMAN - COOKIE, JAVASCRIPT DAN SESI LAMAN
 @Composable
 private fun WebChannelView(
     url: String,
@@ -391,14 +381,31 @@ private fun WebChannelView(
         modifier = modifier,
         factory = { viewContext ->
             WebView(viewContext).apply {
+
                 onWebViewCreated(this)
 
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.mediaPlaybackRequiresUserGesture = false
-                settings.loadsImagesAutomatically = true
-                settings.javaScriptCanOpenWindowsAutomatically = true
-                settings.setSupportMultipleWindows(false)
+                settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    databaseEnabled = true
+
+                    mediaPlaybackRequiresUserGesture = false
+                    loadsImagesAutomatically = true
+                    javaScriptCanOpenWindowsAutomatically = true
+                    setSupportMultipleWindows(false)
+
+                    mixedContentMode =
+                        WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+
+                    cacheMode = WebSettings.LOAD_DEFAULT
+                    builtInZoomControls = false
+                    displayZoomControls = false
+                }
+
+                CookieManager.getInstance().apply {
+                    setAcceptCookie(true)
+                    setAcceptThirdPartyCookies(this@WebView, true)
+                }
 
                 webChromeClient = WebChromeClient()
 
@@ -413,9 +420,7 @@ private fun WebChannelView(
                             request?.url?.toString() ?: ""
 
                         val path = Uri.parse(target)
-                            .path
-                            ?.lowercase()
-                            ?: ""
+                            .path?.lowercase() ?: ""
 
                         if (
                             path.endsWith(".m3u8") ||
@@ -501,14 +506,11 @@ fun MyLiveTV() {
     var webPageUrl by remember { mutableStateOf("") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
-    // PAUTAN VIDEO YANG DIKESAN
     var detectedStreamUrl by remember {
         mutableStateOf("")
     }
 
-    // PANTAU RALAT DAN STATUS EXOPLAYER
     DisposableEffect(exoPlayer) {
-
         val playerListener = object : Player.Listener {
 
             override fun onPlayerError(error: PlaybackException) {
@@ -570,10 +572,11 @@ fun MyLiveTV() {
 
                 if (available == 0) {
                     errorMessage =
-                        "Playlist dimuatkan. Pautan M3U belum tersedia; halaman rasmi boleh dicuba."
+                        "Playlist dimuatkan. Pautan M3U belum tersedia."
                 }
             } catch (e: Exception) {
-                errorMessage = "Gagal memuat playlist: ${e.message}"
+                errorMessage =
+                    "Gagal memuat playlist: ${e.message}"
             } finally {
                 loading = false
             }
@@ -605,7 +608,9 @@ fun MyLiveTV() {
         detectedStreamUrl = ""
 
         if (channel.url.isNotBlank()) {
-            if (channel.url.substringBefore("?").endsWith(".mpd", true)) {
+            if (channel.url.substringBefore("?")
+                    .endsWith(".mpd", true)
+            ) {
                 errorMessage = "Format DASH belum diaktifkan."
                 return
             }
@@ -641,7 +646,8 @@ fun MyLiveTV() {
             fullscreen = false
 
         } else {
-            errorMessage = "${channel.name}: Sumber siaran belum tersedia."
+            errorMessage =
+                "${channel.name}: Sumber siaran belum tersedia."
         }
     }
 
@@ -799,9 +805,7 @@ fun MyLiveTV() {
                                                     itemBorder,
                                                     RoundedCornerShape(9.dp)
                                                 )
-                                        } else {
-                                            Modifier
-                                        }
+                                        } else Modifier
                                     )
                                     .padding(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -822,13 +826,10 @@ fun MyLiveTV() {
 
                                     Text(
                                         if (channel.url.isNotBlank())
-                                            "M3U"
-                                        else
-                                            "Web",
+                                            "M3U" else "Web",
                                         color = if (channel.url.isNotBlank())
                                             Color(0xFF65E6A5)
-                                        else
-                                            Color.White,
+                                        else Color.White,
                                         fontSize = 9.sp,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -891,7 +892,8 @@ fun MyLiveTV() {
                             )
 
                             Text(
-                                currentChannel?.name ?: "Sistem IPTV Malaysia",
+                                currentChannel?.name
+                                    ?: "Sistem IPTV Malaysia",
                                 color = Color.LightGray,
                                 fontSize = 13.sp
                             )
