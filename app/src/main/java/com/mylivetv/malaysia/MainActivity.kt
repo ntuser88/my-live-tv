@@ -46,6 +46,10 @@ private val DarkBg = Color(0xFF090E1A)
 private val CardBg = Color(0xFF172238)
 private val Accent = Color(0xFF00C8FF)
 
+// WARNA CHANNEL AKTIF
+private val SelectedChannelBg = Color(0xFF00BFFF)
+private val SelectedChannelBorder = Color(0xFF80E5FF)
+
 data class Channel(
     val name: String,
     val category: String,
@@ -429,7 +433,6 @@ fun MyLiveTV() {
     MaterialTheme {
         if (fullscreen && currentChannel != null) {
 
-            // PAPARAN SKRIN PENUH
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -458,7 +461,6 @@ fun MyLiveTV() {
                     )
                 }
 
-                // X HANYA UNTUK KELUAR SKRIN PENUH
                 IconButton(
                     onClick = {
                         fullscreen = false
@@ -498,7 +500,6 @@ fun MyLiveTV() {
 
         } else {
 
-            // PAPARAN BIASA
             Row(
                 modifier = Modifier
                     .fillMaxSize()
@@ -547,10 +548,21 @@ fun MyLiveTV() {
                                     .padding(bottom = 8.dp)
                                     .background(
                                         if (selected)
-                                            Color(0xFF087FA5)
+                                            SelectedChannelBg
                                         else
                                             CardBg,
                                         RoundedCornerShape(10.dp)
+                                    )
+                                    .then(
+                                        if (selected) {
+                                            Modifier.padding(2.dp)
+                                                .background(
+                                                    SelectedChannelBorder,
+                                                    RoundedCornerShape(9.dp)
+                                                )
+                                        } else {
+                                            Modifier
+                                        }
                                     )
                                     .clickable {
                                         playChannel(channel)
@@ -581,8 +593,9 @@ fun MyLiveTV() {
                                         color = if (channel.url.isNotBlank())
                                             Color(0xFF65E6A5)
                                         else
-                                            Color.LightGray,
-                                        fontSize = 9.sp
+                                            Color.White,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold
                                     )
                                 }
 
@@ -590,8 +603,8 @@ fun MyLiveTV() {
                                     Text(
                                         "✓",
                                         color = Color.White,
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.ExtraBold
                                     )
                                 }
                             }
@@ -669,7 +682,6 @@ fun MyLiveTV() {
 
                     Spacer(Modifier.height(12.dp))
 
-                    // KAWASAN VIDEO - SENTIASA WUJUD DALAM PAPARAN BIASA
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
