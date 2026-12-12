@@ -13,6 +13,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -22,6 +23,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -47,8 +49,12 @@ private val CardBg = Color(0xFF172238)
 private val Accent = Color(0xFF00C8FF)
 
 // WARNA CHANNEL AKTIF
-private val SelectedChannelBg = Color(0xFF00BFFF)
+private val SelectedChannelBg = Color(0xFF087FA5)
 private val SelectedChannelBorder = Color(0xFF80E5FF)
+
+// WARNA FOKUS NAVIGASI
+private val FocusChannelBg = Color(0xFF00C8FF)
+private val FocusChannelBorder = Color(0xFFFFFFFF)
 
 data class Channel(
     val name: String,
@@ -536,38 +542,55 @@ fun MyLiveTV() {
                         modifier = Modifier
                             .weight(1f)
                             .verticalScroll(rememberScrollState())
+                            .focusGroup()
                     ) {
                         channels.forEach { channel ->
 
                             val selected =
                                 currentChannel?.name == channel.name
 
+                            var focused by remember(channel.name) {
+                                mutableStateOf(false)
+                            }
+
+                            val itemBackground = when {
+                                focused -> FocusChannelBg
+                                selected -> SelectedChannelBg
+                                else -> CardBg
+                            }
+
+                            val itemBorder = when {
+                                focused -> FocusChannelBorder
+                                selected -> SelectedChannelBorder
+                                else -> Color.Transparent
+                            }
+
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(bottom = 8.dp)
                                     .background(
-                                        if (selected)
-                                            SelectedChannelBg
-                                        else
-                                            CardBg,
+                                        itemBackground,
                                         RoundedCornerShape(10.dp)
                                     )
+                                    .onFocusChanged {
+                                        focused = it.isFocused
+                                    }
+                                    .focusable()
+                                    .clickable {
+                                        playChannel(channel)
+                                    }
                                     .then(
-                                        if (selected) {
+                                        if (focused || selected) {
                                             Modifier.padding(2.dp)
                                                 .background(
-                                                    SelectedChannelBorder,
+                                                    itemBorder,
                                                     RoundedCornerShape(9.dp)
                                                 )
                                         } else {
                                             Modifier
                                         }
                                     )
-                                    .clickable {
-                                        playChannel(channel)
-                                    }
-                                    .focusable()
                                     .padding(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
