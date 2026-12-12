@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -46,6 +47,7 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -334,6 +336,26 @@ private fun channelColor(name: String): Color {
     }
 }
 
+private fun channelLogoUrl(name: String): String {
+    val files = mapOf(
+        "TV1" to "RTM TV1 logo 2013.png",
+        "TV2" to "TV2 RTM.png",
+        "TV Okey" to "TV Okey RTM.png",
+        "Berita RTM" to "Logo Berita RTM.png",
+        "Sukan RTM" to "RTM Sports.png",
+        "TV6" to "TV6 Logo.jpg",
+        "8TV" to "Logo 8TV Malaysia.png",
+        "TV9" to "TV9 Malaysia Logo 2021.png",
+        "TV AlHijrah" to "TV Alhijrah (2013).svg",
+        "TVS" to "TVS logo (2024).png"
+    )
+
+    val file = files[name] ?: return ""
+
+    return "https://commons.wikimedia.org/wiki/Special:FilePath/" +
+        Uri.encode(file)
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -348,6 +370,14 @@ private fun ChannelLogo(
     channel: Channel,
     size: androidx.compose.ui.unit.Dp = 52.dp
 ) {
+    var imageFailed by remember(channel.name) {
+        mutableStateOf(false)
+    }
+
+    val logoUrl = remember(channel.name) {
+        channelLogoUrl(channel.name)
+    }
+
     Box(
         modifier = Modifier
             .size(size)
@@ -362,12 +392,28 @@ private fun ChannelLogo(
             ),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            channelInitial(channel.name),
-            color = Color.White,
-            fontSize = if (channelInitial(channel.name).length > 6) 8.sp else 15.sp,
-            fontWeight = FontWeight.ExtraBold
-        )
+        if (logoUrl.isNotBlank() && !imageFailed) {
+            AsyncImage(
+                model = logoUrl,
+                contentDescription = channel.name,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(5.dp),
+                contentScale = ContentScale.Fit,
+                onError = {
+                    imageFailed = true
+                }
+            )
+        } else {
+            Text(
+                channelInitial(channel.name),
+                color = Color.White,
+                fontSize = if (
+                    channelInitial(channel.name).length > 6
+                ) 8.sp else 15.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
+        }
     }
 }
 
