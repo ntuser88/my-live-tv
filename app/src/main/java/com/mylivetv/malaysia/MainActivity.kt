@@ -2,12 +2,12 @@
 package com.mylivetv.malaysia
 
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -33,6 +33,9 @@ import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
 
+private const val PLAYLIST_URL =
+    "https://raw.githubusercontent.com/ntuser88/my-live-tv/main/playlist.m3u"
+
 private val DarkBg = Color(0xFF090E1A)
 private val CardBg = Color(0xFF172238)
 private val Accent = Color(0xFF00C8FF)
@@ -54,7 +57,6 @@ class MainActivity : ComponentActivity() {
 
 private fun parseM3U(content: String): List<Channel> {
     val result = mutableListOf<Channel>()
-
     var channelName = ""
     var category = "Lain-lain"
 
@@ -62,8 +64,8 @@ private fun parseM3U(content: String): List<Channel> {
         val line = rawLine.trim()
 
         if (line.startsWith("#EXTINF", ignoreCase = true)) {
-            channelName = line.substringAfterLast(",").trim()
-                .ifBlank { "Saluran" }
+            channelName = line.substringAfterLast(",")
+                .trim().ifBlank { "Saluran" }
 
             category = line
                 .substringAfter("group-title=\"", "")
@@ -71,19 +73,14 @@ private fun parseM3U(content: String): List<Channel> {
                 .ifBlank { "Lain-lain" }
 
         } else if (
-            line.startsWith("http://", ignoreCase = true) ||
-            line.startsWith("https://", ignoreCase = true)
+            line.startsWith("http://", true) ||
+            line.startsWith("https://", true)
         ) {
             if (channelName.isNotBlank()) {
                 result.add(
-                    Channel(
-                        name = channelName,
-                        category = category,
-                        url = line
-                    )
+                    Channel(channelName, category, line)
                 )
             }
-
             channelName = ""
             category = "Lain-lain"
         }
@@ -92,10 +89,10 @@ private fun parseM3U(content: String): List<Channel> {
     return result
 }
 
-private suspend fun loadPlaylist(url: String): List<Channel> {
+private suspend fun loadPlaylist(): List<Channel> {
     return withContext(Dispatchers.IO) {
         val connection =
-            URL(url).openConnection() as HttpURLConnection
+            URL(PLAYLIST_URL).openConnection() as HttpURLConnection
 
         try {
             connection.connectTimeout = 15000
@@ -103,18 +100,26 @@ private suspend fun loadPlaylist(url: String): List<Channel> {
             connection.requestMethod = "GET"
             connection.setRequestProperty(
                 "User-Agent",
-                "MY-LIVE-TV/3.0"
+                "MY-LIVE-TV/4.0"
+            )
+            connection.setRequestProperty(
+                "Cache-Control",
+                "no-cache"
             )
 
             val response = connection.responseCode
 
             if (response !in 200..299) {
-                throw Exception("Pelayan memberikan kod $response")
+                throw Exception("Kod pelayan: $response")
             }
 
             val content = connection.inputStream
                 .bufferedReader()
                 .use { it.readText() }
+
+            if (!content.trimStart().startsWith("#EXTM3U")) {
+                throw Exception("Fail bukan playlist M3U yang sah.")
+            }
 
             parseM3U(content)
 
@@ -139,7 +144,6 @@ fun MyLiveTV() {
         }
     }
 
-    var playlistUrl by remember { mutableStateOf("") }
     var channels by remember {
         mutableStateOf<List<Channel>>(emptyList())
     }
@@ -160,6 +164,42 @@ fun MyLiveTV() {
         mutableStateOf("")
     }
 
+    var loaded by remember {
+        mutableStateOf(false)
+    }
+
+    fun refreshPlaylist() {
+        if (loading) return
+
+        scope.launch {
+            loading = true
+            errorMessage = ""
+
+            try {
+                val result = loadPlaylist()
+
+                if (result.isEmpty()) {
+                    errorMessage = "Tiada saluran dalam playlist."
+                } else {
+                    channels = result
+                    loaded = true
+                    currentChannel = null
+                    exoPlayer.stop()
+                }
+
+            } catch (e: Exception) {
+                errorMessage =
+                    "Gagal memuat playlist: ${e.message}"
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        refreshPlaylist()
+    }
+
     BackHandler(enabled = currentChannel != null) {
         exoPlayer.pause()
         currentChannel = null
@@ -167,10 +207,10 @@ fun MyLiveTV() {
 
     fun playChannel(channel: Channel) {
         if (channel.url.substringBefore("?")
-                .endsWith(".mpd", ignoreCase = true)
+                .endsWith(".mpd", true)
         ) {
             errorMessage =
-                "Format DASH belum diaktifkan. Buat masa ini gunakan HLS atau format yang disokong."
+                "Format DASH belum diaktifkan."
             return
         }
 
@@ -178,9 +218,8 @@ fun MyLiveTV() {
             val mediaItem = MediaItem.Builder()
                 .setUri(channel.url)
                 .apply {
-                    if (
-                        channel.url.substringBefore("?")
-                            .endsWith(".m3u8", ignoreCase = true)
+                    if (channel.url.substringBefore("?")
+                            .endsWith(".m3u8", true)
                     ) {
                         setMimeType(MimeTypes.APPLICATION_M3U8)
                     }
@@ -195,7 +234,8 @@ fun MyLiveTV() {
             errorMessage = ""
 
         } catch (e: Exception) {
-            errorMessage = "Tidak dapat memainkan saluran: ${e.message}"
+            errorMessage =
+                "Tidak dapat memainkan saluran: ${e.message}"
         }
     }
 
@@ -250,82 +290,56 @@ fun MyLiveTV() {
                     .fillMaxSize()
                     .padding(22.dp)
             ) {
-                Text(
-                    "MY LIVE TV",
-                    color = Color.White,
-                    fontSize = 25.sp,
-                    fontWeight = FontWeight.Bold
-                )
-
-                Spacer(Modifier.height(6.dp))
-
-                Text(
-                    "Sistem IPTV Malaysia",
-                    color = Color.LightGray,
-                    fontSize = 14.sp
-                )
-
-                Spacer(Modifier.height(16.dp))
-
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement =
+                        Arrangement.SpaceBetween
                 ) {
-                    OutlinedTextField(
-                        value = playlistUrl,
-                        onValueChange = {
-                            playlistUrl = it
-                        },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        label = {
-                            Text("URL Playlist M3U")
-                        },
-                        placeholder = {
-                            Text("https://contoh.com/playlist.m3u")
-                        }
-                    )
+                    Column {
+                        Text(
+                            "MY LIVE TV",
+                            color = Color.White,
+                            fontSize = 25.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        Text(
+                            "Sistem IPTV Malaysia",
+                            color = Color.LightGray,
+                            fontSize = 14.sp
+                        )
+                    }
 
                     Button(
-                        enabled = !loading &&
-                            playlistUrl.isNotBlank(),
-                        onClick = {
-                            scope.launch {
-                                loading = true
-                                errorMessage = ""
-
-                                try {
-                                    val result =
-                                        loadPlaylist(playlistUrl.trim())
-
-                                    channels = result
-
-                                    if (result.isEmpty()) {
-                                        errorMessage =
-                                            "Tiada saluran dijumpai dalam playlist."
-                                    } else {
-                                        currentChannel = null
-                                        exoPlayer.stop()
-                                    }
-
-                                } catch (e: Exception) {
-                                    errorMessage =
-                                        "Gagal memuat playlist: ${e.message}"
-                                } finally {
-                                    loading = false
-                                }
-                            }
-                        }
+                        onClick = { refreshPlaylist() },
+                        enabled = !loading
                     ) {
                         Text(
-                            if (loading) "Memuat..." else "Muat Playlist"
+                            if (loading) "Memuat..."
+                            else "↻ Refresh"
                         )
                     }
                 }
 
-                if (errorMessage.isNotBlank()) {
-                    Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(14.dp))
 
+                if (loading) {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = Accent
+                    )
+                }
+
+                if (loaded && errorMessage.isBlank()) {
+                    Text(
+                        "Playlist berjaya dimuatkan • ${channels.size} saluran",
+                        color = Color(0xFF65E6A5),
+                        fontSize = 13.sp
+                    )
+                }
+
+                if (errorMessage.isNotBlank()) {
                     Text(
                         errorMessage,
                         color = Color(0xFFFF8585),
@@ -387,14 +401,24 @@ fun MyLiveTV() {
 
                 if (channels.isEmpty()) {
                     Box(
-                        modifier = Modifier
-                            .fillMaxSize(),
+                        modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            "Masukkan URL playlist M3U untuk memaparkan saluran.",
+                            if (loading) "Sedang memuat playlist..."
+                            else "Tiada saluran dipaparkan.",
                             color = Color.LightGray,
                             fontSize = 16.sp
+                        )
+                    }
+                } else if (filteredChannels.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "Tiada saluran dalam kategori ini.",
+                            color = Color.LightGray
                         )
                     }
                 } else {
@@ -416,6 +440,7 @@ fun MyLiveTV() {
                                     .clickable {
                                         playChannel(channel)
                                     }
+                                    .focusable()
                                     .padding(16.dp),
                                 horizontalAlignment =
                                     Alignment.CenterHorizontally
