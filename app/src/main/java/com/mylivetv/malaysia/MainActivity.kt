@@ -90,7 +90,6 @@ private val defaultChannels = listOf(
     Channel("TV6", "Nasional",
         pageUrl = "https://rtmklik.rtm.gov.my/"),
 
-    // MEDIA PRIMA
     Channel("TV3", "Hiburan",
         pageUrl = "https://tvmalay.my/tv3/"),
     Channel("8TV", "Hiburan",
@@ -98,11 +97,9 @@ private val defaultChannels = listOf(
     Channel("TV9", "Hiburan",
         pageUrl = "https://browse.tonton.com.my/live/tv9"),
 
-    // BERITA
     Channel("Bernama TV", "Berita",
         pageUrl = "https://www.youtube.com/watch?v=xhOiKF1eCI0"),
 
-    // SALURAN TAMBAHAN
     Channel("Awesome TV", "Hiburan",
         pageUrl = "https://awesometv.my/livetv"),
     Channel("TV AlHijrah", "Nasional"),
@@ -200,9 +197,6 @@ private suspend fun loadPlaylist(): List<Channel> {
 
 private fun mergeChannels(playlist: List<Channel>): List<Channel> {
     return defaultChannels.map { default ->
-
-        // TV3 mesti menggunakan laman WebView.
-        // Jangan ambil pautan token M3U yang mungkin luput.
         if (default.name.equals("TV3", ignoreCase = true)) {
             default
         } else {
@@ -374,7 +368,6 @@ private fun ChannelLogo(
     }
 }
 
-// WEBVIEW DALAMAN - COOKIE, JAVASCRIPT DAN SESI LAMAN
 @Composable
 private fun WebChannelView(
     url: String,
@@ -395,25 +388,25 @@ private fun WebChannelView(
                     javaScriptEnabled = true
                     domStorageEnabled = true
                     databaseEnabled = true
-
                     mediaPlaybackRequiresUserGesture = false
                     loadsImagesAutomatically = true
                     javaScriptCanOpenWindowsAutomatically = true
                     setSupportMultipleWindows(false)
-
                     mixedContentMode =
                         WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-
                     cacheMode = WebSettings.LOAD_DEFAULT
                     builtInZoomControls = false
                     displayZoomControls = false
                 }
 
-                // PEMBETULAN: gunakan this, bukan this@WebView
-                CookieManager.getInstance().apply {
-                    setAcceptCookie(true)
-                    setAcceptThirdPartyCookies(this@WebChannelView, true)
-                }
+                // Pembetulan: tiada lagi this@WebChannelView
+                val webViewInstance = this
+
+                CookieManager.getInstance().setAcceptCookie(true)
+                CookieManager.getInstance().setAcceptThirdPartyCookies(
+                    webViewInstance,
+                    true
+                )
 
                 webChromeClient = WebChromeClient()
 
@@ -424,11 +417,8 @@ private fun WebChannelView(
                         request: WebResourceRequest?
                     ): WebResourceResponse? {
 
-                        val target =
-                            request?.url?.toString() ?: ""
-
-                        val path = Uri.parse(target)
-                            .path?.lowercase() ?: ""
+                        val target = request?.url?.toString() ?: ""
+                        val path = Uri.parse(target).path?.lowercase() ?: ""
 
                         if (
                             path.endsWith(".m3u8") ||
@@ -615,15 +605,12 @@ fun MyLiveTV() {
         errorMessage = ""
         detectedStreamUrl = ""
 
-        // TV3 sentiasa dibuka melalui laman WebView.
-        // Tidak menggunakan URL M3U walaupun playlist menyediakannya.
         if (
             channel.name.equals("TV3", ignoreCase = true) &&
             channel.pageUrl.isNotBlank()
         ) {
             closeWebPlayer()
             exoPlayer.pause()
-
             currentChannel = channel
             webPageUrl = channel.pageUrl
             fullscreen = false
@@ -639,7 +626,6 @@ fun MyLiveTV() {
 
             try {
                 closeWebPlayer()
-
                 exoPlayer.pause()
                 exoPlayer.clearMediaItems()
 
@@ -662,7 +648,6 @@ fun MyLiveTV() {
         } else if (channel.pageUrl.isNotBlank()) {
             closeWebPlayer()
             exoPlayer.pause()
-
             currentChannel = channel
             webPageUrl = channel.pageUrl
             fullscreen = false
@@ -752,7 +737,6 @@ fun MyLiveTV() {
                     .background(DarkBg)
             ) {
 
-                // MENU SALURAN KIRI
                 Column(
                     modifier = Modifier
                         .width(175.dp)
@@ -892,7 +876,6 @@ fun MyLiveTV() {
                     )
                 }
 
-                // PEMAIN VIDEO SEBELAH KANAN
                 Column(
                     modifier = Modifier
                         .weight(1f)
