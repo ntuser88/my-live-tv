@@ -200,21 +200,28 @@ private suspend fun loadPlaylist(): List<Channel> {
 
 private fun mergeChannels(playlist: List<Channel>): List<Channel> {
     return defaultChannels.map { default ->
-        val match = playlist.firstOrNull {
-            cleanChannelName(it.name).equals(
-                default.name,
-                ignoreCase = true
-            )
-        }
 
-        if (match != null) {
-            default.copy(
-                url = match.url,
-                userAgent = match.userAgent,
-                referrer = match.referrer
-            )
-        } else {
+        // TV3 mesti menggunakan laman WebView.
+        // Jangan ambil pautan token M3U yang mungkin luput.
+        if (default.name.equals("TV3", ignoreCase = true)) {
             default
+        } else {
+            val match = playlist.firstOrNull {
+                cleanChannelName(it.name).equals(
+                    default.name,
+                    ignoreCase = true
+                )
+            }
+
+            if (match != null) {
+                default.copy(
+                    url = match.url,
+                    userAgent = match.userAgent,
+                    referrer = match.referrer
+                )
+            } else {
+                default
+            }
         }
     }
 }
@@ -402,9 +409,10 @@ private fun WebChannelView(
                     displayZoomControls = false
                 }
 
+                // PEMBETULAN: gunakan this, bukan this@WebView
                 CookieManager.getInstance().apply {
                     setAcceptCookie(true)
-                    setAcceptThirdPartyCookies(this@WebView, true)
+                    setAcceptThirdPartyCookies(this@WebChannelView, true)
                 }
 
                 webChromeClient = WebChromeClient()
@@ -607,7 +615,21 @@ fun MyLiveTV() {
         errorMessage = ""
         detectedStreamUrl = ""
 
-        if (channel.url.isNotBlank()) {
+        // TV3 sentiasa dibuka melalui laman WebView.
+        // Tidak menggunakan URL M3U walaupun playlist menyediakannya.
+        if (
+            channel.name.equals("TV3", ignoreCase = true) &&
+            channel.pageUrl.isNotBlank()
+        ) {
+            closeWebPlayer()
+            exoPlayer.pause()
+
+            currentChannel = channel
+            webPageUrl = channel.pageUrl
+            fullscreen = false
+
+        } else if (channel.url.isNotBlank()) {
+
             if (channel.url.substringBefore("?")
                     .endsWith(".mpd", true)
             ) {
