@@ -44,15 +44,17 @@ import java.net.URL
 private const val PLAYLIST_URL =
     "https://raw.githubusercontent.com/ntuser88/my-live-tv/main/playlist.m3u"
 
+private const val DEFAULT_USER_AGENT =
+    "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 " +
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
 private val DarkBg = Color(0xFF090E1A)
 private val CardBg = Color(0xFF172238)
 private val Accent = Color(0xFF00C8FF)
 
-// WARNA CHANNEL AKTIF
 private val SelectedChannelBg = Color(0xFF087FA5)
 private val SelectedChannelBorder = Color(0xFF80E5FF)
 
-// WARNA FOKUS NAVIGASI
 private val FocusChannelBg = Color(0xFF00C8FF)
 private val FocusChannelBorder = Color(0xFFFFFFFF)
 
@@ -60,7 +62,9 @@ data class Channel(
     val name: String,
     val category: String,
     val url: String = "",
-    val pageUrl: String = ""
+    val pageUrl: String = "",
+    val userAgent: String = "",
+    val referrer: String = ""
 )
 
 private val defaultChannels = listOf(
@@ -84,28 +88,59 @@ private val defaultChannels = listOf(
         pageUrl = "https://www.youtube.com/watch?v=xhOiKF1eCI0")
 )
 
+// BACA NAMA SALURAN TANPA LABEL TAMBAHAN
+private fun cleanChannelName(name: String): String {
+    return name.substringBefore(" [").trim()
+}
+
+// PARSE PLAYLIST M3U DAN ARAHAN EXTVLCOPT
 private fun parseM3U(content: String): List<Channel> {
     val result = mutableListOf<Channel>()
+
     var name = ""
+    var userAgent = ""
+    var referrer = ""
 
     content.lineSequence().forEach { raw ->
         val line = raw.trim()
 
-        if (line.startsWith("#EXTINF", true)) {
-            name = line.substringAfterLast(",").trim()
-        } else if (
+        when {
+            line.startsWith("#EXTVLCOPT:", true) -> {
+                val option = line.substringAfter(":")
+                val key = option.substringBefore("=").trim().lowercase()
+                val value = option.substringAfter("=", "").trim()
+
+                when (key) {
+                    "http-user-agent" -> userAgent = value
+                    "http-referrer" -> referrer = value
+                }
+            }
+
+            line.startsWith("#EXTINF", true) -> {
+                name = cleanChannelName(
+                    line.substringAfterLast(",").trim()
+                )
+            }
+
             (line.startsWith("http://", true) ||
              line.startsWith("https://", true)) &&
-            name.isNotBlank()
-        ) {
-            result.add(
-                Channel(
-                    name = name,
-                    category = "Lain-lain",
-                    url = line
+                name.isNotBlank() -> {
+
+                result.add(
+                    Channel(
+                        name = name,
+                        category = "Lain-lain",
+                        url = line,
+                        userAgent = userAgent,
+                        referrer = referrer
+                    )
                 )
-            )
-            name = ""
+
+                // RESET ARAHAN UNTUK SALURAN SETERUSNYA
+                name = ""
+                userAgent = ""
+                referrer = ""
+            }
         }
     }
 
@@ -142,13 +177,25 @@ private suspend fun loadPlaylist(): List<Channel> {
     }
 }
 
+// PADANKAN PLAYLIST DENGAN SENARAI SALURAN APLIKASI
 private fun mergeChannels(playlist: List<Channel>): List<Channel> {
     return defaultChannels.map { default ->
         val match = playlist.firstOrNull {
-            it.name.equals(default.name, ignoreCase = true)
+            cleanChannelName(it.name).equals(
+                default.name,
+                ignoreCase = true
+            )
         }
 
-        default.copy(url = match?.url ?: "")
+        if (match != null) {
+            default.copy(
+                url = match.url,
+                userAgent = match.userAgent,
+                referrer = match.referrer
+            )
+        } else {
+            default
+        }
     }
 }
 
@@ -280,12 +327,10 @@ fun MyLiveTV() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val exoPlayer = remember {
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(
-                "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 " +
-                    "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-            )
+    // HTTP FACTORY BOLEH DIUBAH MENGIKUT SALURAN
+    val httpFactory = remember {
+        DefaultHttpDataSource.Factory()
+            .setUserAgent(DEFAULT_USER_AGENT)
             .setAllowCrossProtocolRedirects(true)
             .setDefaultRequestProperties(
                 mapOf(
@@ -293,7 +338,9 @@ fun MyLiveTV() {
                     "Origin" to "https://tvmalay.my"
                 )
             )
+    }
 
+    val exoPlayer = remember {
         val mediaSourceFactory = DefaultMediaSourceFactory(context)
             .setDataSourceFactory(httpFactory)
 
@@ -400,6 +447,27 @@ fun MyLiveTV() {
 
             try {
                 closeWebPlayer()
+
+                // GUNA USER-AGENT DARIPADA EXTVLCOPT
+                val selectedUserAgent =
+                    channel.userAgent.ifBlank { DEFAULT_USER_AGENT }
+
+                httpFactory.setUserAgent(selectedUserAgent)
+
+                // GUNA REFERER DARIPADA EXTVLCOPT
+                // Jika tiada, kekalkan tetapan asal tvmalay.my.
+                val requestHeaders = if (channel.referrer.isNotBlank()) {
+                    mapOf(
+                        "Referer" to channel.referrer
+                    )
+                } else {
+                    mapOf(
+                        "Referer" to "https://tvmalay.my/",
+                        "Origin" to "https://tvmalay.my"
+                    )
+                }
+
+                httpFactory.setDefaultRequestProperties(requestHeaders)
 
                 val mediaItem = MediaItem.Builder()
                     .setUri(channel.url)
