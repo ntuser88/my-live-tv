@@ -45,8 +45,3 @@ https://stream2.smg.my/live/tvs_1080p2628kbs/index.m3u8
 #EXTVLCOPT:http-referrer=https://www.mana2.my/
 #EXTINF:-1 group-title="Malaysia",Suke TV
 https://live.mana2.my/SukeTv/index.m3u8
-
-#EXTVLCOPT:http-user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36
-#EXTVLCOPT:http-referrer=https://rtmklik.rtm.gov.my/live/tv/sukanrtm
-#EXTINF:-1 group-title="RTM",Sukan RTM
-https://2bfd741e.b-cdn.net/streamer/4tyP3EoCC4M6SkNPNS9eyqVghqqjANGvk4rFy1xEWMwK.m3u8?expires=1797092673&token=4Hv4fp8OtfSTHrP0va1IdPCaL2nhIgZbeIKLFf9_KpI
