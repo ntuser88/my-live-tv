@@ -89,8 +89,8 @@ private val defaultChannels = listOf(
         pageUrl = "https://rtmklik.rtm.gov.my/"),
 
     // SALURAN MEDIA PRIMA
-    Channel("TV3", "Hiburan",
-        pageUrl = "https://browse.tonton.com.my/live/tv3"),
+    Channel("TV3","Hiburan",
+        pageUrl = "https://xtra.com.my/live-tv"),
     Channel("8TV", "Hiburan",
         pageUrl = "https://browse.tonton.com.my/live/8tv"),
     Channel("TV9", "Hiburan",
