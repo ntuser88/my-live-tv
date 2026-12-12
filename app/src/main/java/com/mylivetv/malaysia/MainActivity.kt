@@ -204,18 +204,18 @@ private fun mergeChannels(playlist: List<Channel>): List<Channel> {
     }
 }
 
+// LOGO SALURAN
 private fun channelInitial(name: String): String {
     return when (name) {
         "TV Okey" -> "OKEY"
         "Berita RTM" -> "BERITA"
         "Sukan RTM" -> "SUKAN"
         "Bernama TV" -> "BERNAMA"
-        "Dewan Rakyat" -> "RAKYAT"
-        "Dewan Negara" -> "NEGARA"
         else -> name.uppercase()
     }
 }
 
+// WARNA LOGO SALURAN
 private fun channelColor(name: String): Color {
     return when (name) {
         "TV1" -> Color(0xFF1565C0)
@@ -224,8 +224,6 @@ private fun channelColor(name: String): Color {
         "Berita RTM" -> Color(0xFFB71C1C)
         "Sukan RTM" -> Color(0xFF2E7D32)
         "TV6" -> Color(0xFFEF6C00)
-        "Dewan Rakyat" -> Color(0xFF455A64)
-        "Dewan Negara" -> Color(0xFF6D4C41)
         "TV3" -> Color(0xFF3949AB)
         "8TV" -> Color(0xFFAD1457)
         "TV9" -> Color(0xFF00838F)
