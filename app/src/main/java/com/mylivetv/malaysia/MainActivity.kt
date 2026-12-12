@@ -31,7 +31,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.ParserException
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
@@ -39,6 +43,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
 
 private const val PLAYLIST_URL =
@@ -260,6 +265,48 @@ private fun createChannelMediaSource(
     return mediaSourceFactory.createMediaSource(mediaItem)
 }
 
+// DIAGNOSTIK RALAT EXOPLAYER
+private fun formatPlaybackError(error: PlaybackException): String {
+
+    var cause: Throwable? = error
+
+    while (cause != null) {
+        val currentCause = cause
+
+        when (currentCause) {
+
+            is HttpDataSource.InvalidResponseCodeException -> {
+                return when (currentCause.responseCode) {
+                    401 -> "HTTP 401: Pelayan memerlukan pengesahan."
+                    403 -> "HTTP 403: Akses ditolak oleh pelayan."
+                    404 -> "HTTP 404: Pautan siaran tidak dijumpai."
+                    408 -> "HTTP 408: Sambungan mengambil masa terlalu lama."
+                    429 -> "HTTP 429: Terlalu banyak permintaan."
+
+                    in 500..599 ->
+                        "HTTP ${currentCause.responseCode}: Pelayan mengalami masalah."
+
+                    else ->
+                        "HTTP ${currentCause.responseCode}: Permintaan gagal."
+                }
+            }
+
+            is SocketTimeoutException -> {
+                return "TIMEOUT: Pelayan tidak memberi respons."
+            }
+
+            is ParserException -> {
+                return "FORMAT: Format video atau playlist tidak dapat dibaca."
+            }
+        }
+
+        cause = currentCause.cause
+    }
+
+    return "Ralat ${error.errorCodeName}: " +
+        (error.message ?: "Tidak diketahui")
+}
+
 // LOGO SALURAN
 private fun channelInitial(name: String): String {
     return when (name) {
@@ -425,6 +472,33 @@ fun MyLiveTV() {
     var fullscreen by remember { mutableStateOf(false) }
     var webPageUrl by remember { mutableStateOf("") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    // PANTAU RALAT DAN STATUS EXOPLAYER
+    DisposableEffect(exoPlayer) {
+
+        val playerListener = object : Player.Listener {
+
+            override fun onPlayerError(error: PlaybackException) {
+                errorMessage =
+                    "${currentChannel?.name ?: "Siaran"}: " +
+                    formatPlaybackError(error)
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_BUFFERING ||
+                    playbackState == Player.STATE_READY
+                ) {
+                    errorMessage = ""
+                }
+            }
+        }
+
+        exoPlayer.addListener(playerListener)
+
+        onDispose {
+            exoPlayer.removeListener(playerListener)
+        }
+    }
 
     fun closeWebPlayer() {
         webViewRef?.stopLoading()
