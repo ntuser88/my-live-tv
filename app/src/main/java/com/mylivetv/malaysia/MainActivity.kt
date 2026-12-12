@@ -4,8 +4,11 @@ package com.mylivetv.malaysia
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
@@ -19,6 +22,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -89,8 +93,8 @@ private val defaultChannels = listOf(
         pageUrl = "https://rtmklik.rtm.gov.my/"),
 
     // SALURAN MEDIA PRIMA
-    Channel("TV3","Hiburan",
-        pageUrl = "https://xtra.com.my/live-tv"),
+    Channel("TV3", "Hiburan",
+        pageUrl = "https://tvmalay.my/tv3/"),
     Channel("8TV", "Hiburan",
         pageUrl = "https://browse.tonton.com.my/live/8tv"),
     Channel("TV9", "Hiburan",
@@ -101,7 +105,7 @@ private val defaultChannels = listOf(
         pageUrl = "https://www.youtube.com/watch?v=xhOiKF1eCI0"),
 
     // SALURAN TAMBAHAN MALAYSIA
-    Channel("Awesome TV","Hiburan",
+    Channel("Awesome TV", "Hiburan",
         pageUrl = "https://awesometv.my/livetv"),
     Channel("TV AlHijrah", "Nasional"),
     Channel("TVS", "Nasional"),
@@ -275,7 +279,6 @@ private fun formatPlaybackError(error: PlaybackException): String {
         val currentCause = cause
 
         when (currentCause) {
-
             is HttpDataSource.InvalidResponseCodeException -> {
                 return when (currentCause.responseCode) {
                     401 -> "HTTP 401: Pelayan memerlukan pengesahan."
@@ -283,10 +286,8 @@ private fun formatPlaybackError(error: PlaybackException): String {
                     404 -> "HTTP 404: Pautan siaran tidak dijumpai."
                     408 -> "HTTP 408: Sambungan mengambil masa terlalu lama."
                     429 -> "HTTP 429: Terlalu banyak permintaan."
-
                     in 500..599 ->
                         "HTTP ${currentCause.responseCode}: Pelayan mengalami masalah."
-
                     else ->
                         "HTTP ${currentCause.responseCode}: Permintaan gagal."
                 }
@@ -376,11 +377,13 @@ private fun ChannelLogo(
     }
 }
 
+// WEBVIEW DENGAN PENGESAN PAUTAN VIDEO
 @Composable
 private fun WebChannelView(
     url: String,
     modifier: Modifier = Modifier,
-    onWebViewCreated: (WebView) -> Unit
+    onWebViewCreated: (WebView) -> Unit,
+    onStreamUrlDetected: (String) -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
 
@@ -400,6 +403,32 @@ private fun WebChannelView(
                 webChromeClient = WebChromeClient()
 
                 webViewClient = object : WebViewClient() {
+
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): WebResourceResponse? {
+
+                        val target =
+                            request?.url?.toString() ?: ""
+
+                        val path = Uri.parse(target)
+                            .path
+                            ?.lowercase()
+                            ?: ""
+
+                        if (
+                            path.endsWith(".m3u8") ||
+                            path.endsWith(".mpd")
+                        ) {
+                            Handler(Looper.getMainLooper()).post {
+                                onStreamUrlDetected(target)
+                            }
+                        }
+
+                        return super.shouldInterceptRequest(view, request)
+                    }
+
                     override fun shouldOverrideUrlLoading(
                         view: WebView?,
                         request: WebResourceRequest?
@@ -447,8 +476,6 @@ fun MyLiveTV() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // EXOPLAYER TANPA HEADER GLOBAL
-    // HEADER DITETAPKAN KHUSUS KETIKA SALURAN DIPILIH
     val exoPlayer = remember {
         ExoPlayer.Builder(context).build()
     }
@@ -473,6 +500,11 @@ fun MyLiveTV() {
     var fullscreen by remember { mutableStateOf(false) }
     var webPageUrl by remember { mutableStateOf("") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    // PAUTAN VIDEO YANG DIKESAN
+    var detectedStreamUrl by remember {
+        mutableStateOf("")
+    }
 
     // PANTAU RALAT DAN STATUS EXOPLAYER
     DisposableEffect(exoPlayer) {
@@ -514,6 +546,7 @@ fun MyLiveTV() {
         exoPlayer.clearMediaItems()
         currentChannel = null
         fullscreen = false
+        detectedStreamUrl = ""
     }
 
     fun refreshPlaylist() {
@@ -569,6 +602,7 @@ fun MyLiveTV() {
 
     fun playChannel(channel: Channel) {
         errorMessage = ""
+        detectedStreamUrl = ""
 
         if (channel.url.isNotBlank()) {
             if (channel.url.substringBefore("?").endsWith(".mpd", true)) {
@@ -582,7 +616,6 @@ fun MyLiveTV() {
                 exoPlayer.pause()
                 exoPlayer.clearMediaItems()
 
-                // BINA MEDIA SOURCE DENGAN HEADER SALURAN SENDIRI
                 val mediaSource = createChannelMediaSource(
                     context,
                     channel
@@ -626,6 +659,9 @@ fun MyLiveTV() {
                         modifier = Modifier.fillMaxSize(),
                         onWebViewCreated = {
                             webViewRef = it
+                        },
+                        onStreamUrlDetected = {
+                            detectedStreamUrl = it
                         }
                     )
                 } else {
@@ -899,6 +935,9 @@ fun MyLiveTV() {
                                     modifier = Modifier.fillMaxSize(),
                                     onWebViewCreated = {
                                         webViewRef = it
+                                    },
+                                    onStreamUrlDetected = {
+                                        detectedStreamUrl = it
                                     }
                                 )
                             } else {
@@ -939,6 +978,27 @@ fun MyLiveTV() {
                     }
 
                     Spacer(Modifier.height(10.dp))
+
+                    if (detectedStreamUrl.isNotBlank()) {
+                        Text(
+                            "PAUTAN VIDEO DIKESAN:",
+                            color = Color(0xFF65E6A5),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        Spacer(Modifier.height(4.dp))
+
+                        SelectionContainer {
+                            Text(
+                                detectedStreamUrl,
+                                color = Color.White,
+                                fontSize = 10.sp
+                            )
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+                    }
 
                     if (loading) {
                         Row(
