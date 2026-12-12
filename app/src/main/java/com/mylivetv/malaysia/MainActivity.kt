@@ -101,11 +101,8 @@ private val defaultChannels = listOf(
         pageUrl = "https://www.youtube.com/watch?v=xhOiKF1eCI0"),
 
     // SALURAN TAMBAHAN MALAYSIA
-    Channel(
-    "Awesome TV",
-    "Hiburan",
-    pageUrl = "https://awesometv.my/livetv/details/awesome-tv/28"
-),
+    Channel("Awesome TV","Hiburan",
+        pageUrl = "https://awesometv.my/livetv"),
     Channel("TV AlHijrah", "Nasional"),
     Channel("TVS", "Nasional"),
     Channel("Suke TV", "Hiburan")
