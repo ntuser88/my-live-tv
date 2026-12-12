@@ -18,6 +18,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -27,6 +28,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -43,7 +45,8 @@ private val Accent = Color(0xFF00C8FF)
 data class Channel(
     val name: String,
     val category: String,
-    val url: String
+    val url: String,
+    val logoUrl: String = ""
 )
 
 class MainActivity : ComponentActivity() {
@@ -59,18 +62,22 @@ private fun parseM3U(content: String): List<Channel> {
     val result = mutableListOf<Channel>()
     var channelName = ""
     var category = "Lain-lain"
+    var logoUrl = ""
 
     content.lineSequence().forEach { rawLine ->
         val line = rawLine.trim()
 
-        if (line.startsWith("#EXTINF", ignoreCase = true)) {
+        if (line.startsWith("#EXTINF", true)) {
             channelName = line.substringAfterLast(",")
                 .trim().ifBlank { "Saluran" }
 
-            category = line
-                .substringAfter("group-title=\"", "")
-                .substringBefore("\"")
-                .ifBlank { "Lain-lain" }
+            category = Regex("""group-title="([^"]*)"""")
+                .find(line)?.groupValues?.get(1)
+                ?: "Lain-lain"
+
+            logoUrl = Regex("""tvg-logo="([^"]*)"""")
+                .find(line)?.groupValues?.get(1)
+                ?: ""
 
         } else if (
             line.startsWith("http://", true) ||
@@ -78,11 +85,18 @@ private fun parseM3U(content: String): List<Channel> {
         ) {
             if (channelName.isNotBlank()) {
                 result.add(
-                    Channel(channelName, category, line)
+                    Channel(
+                        name = channelName,
+                        category = category,
+                        url = line,
+                        logoUrl = logoUrl
+                    )
                 )
             }
+
             channelName = ""
             category = "Lain-lain"
+            logoUrl = ""
         }
     }
 
@@ -100,7 +114,7 @@ private suspend fun loadPlaylist(): List<Channel> {
             connection.requestMethod = "GET"
             connection.setRequestProperty(
                 "User-Agent",
-                "MY-LIVE-TV/4.0"
+                "MY-LIVE-TV/5.0"
             )
             connection.setRequestProperty(
                 "Cache-Control",
@@ -118,7 +132,7 @@ private suspend fun loadPlaylist(): List<Channel> {
                 .use { it.readText() }
 
             if (!content.trimStart().startsWith("#EXTM3U")) {
-                throw Exception("Fail bukan playlist M3U yang sah.")
+                throw Exception("Fail M3U tidak sah.")
             }
 
             parseM3U(content)
@@ -168,6 +182,10 @@ fun MyLiveTV() {
         mutableStateOf(false)
     }
 
+    var fullscreen by remember {
+        mutableStateOf(false)
+    }
+
     fun refreshPlaylist() {
         if (loading) return
 
@@ -184,6 +202,7 @@ fun MyLiveTV() {
                     channels = result
                     loaded = true
                     currentChannel = null
+                    fullscreen = false
                     exoPlayer.stop()
                 }
 
@@ -201,16 +220,19 @@ fun MyLiveTV() {
     }
 
     BackHandler(enabled = currentChannel != null) {
-        exoPlayer.pause()
-        currentChannel = null
+        if (fullscreen) {
+            fullscreen = false
+        } else {
+            exoPlayer.pause()
+            currentChannel = null
+        }
     }
 
     fun playChannel(channel: Channel) {
         if (channel.url.substringBefore("?")
                 .endsWith(".mpd", true)
         ) {
-            errorMessage =
-                "Format DASH belum diaktifkan."
+            errorMessage = "Format DASH belum diaktifkan."
             return
         }
 
@@ -231,6 +253,7 @@ fun MyLiveTV() {
             exoPlayer.play()
 
             currentChannel = channel
+            fullscreen = false
             errorMessage = ""
 
         } catch (e: Exception) {
@@ -240,225 +263,314 @@ fun MyLiveTV() {
     }
 
     MaterialTheme {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(DarkBg)
-        ) {
-            Column(
-                modifier = Modifier
-                    .width(170.dp)
-                    .fillMaxHeight()
-                    .background(Color(0xFF101A2D))
-                    .padding(16.dp)
-            ) {
-                Text(
-                    "MY LIVE TV",
-                    color = Accent,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold
-                )
-
-                Spacer(Modifier.height(30.dp))
-
-                listOf(
-                    "Live TV",
-                    "Nasional",
-                    "Berita",
-                    "Sukan",
-                    "Hiburan",
-                    "Lain-lain"
-                ).forEach { category ->
-                    Text(
-                        category,
-                        color = if (
-                            selectedCategory == category
-                        ) Accent else Color.White,
-                        fontSize = 16.sp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                selectedCategory = category
-                            }
-                            .padding(vertical = 13.dp)
-                    )
-                }
-            }
-
-            Column(
+        if (fullscreen && currentChannel != null) {
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(22.dp)
+                    .background(Color.Black)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement =
-                        Arrangement.SpaceBetween
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { viewContext ->
+                        PlayerView(viewContext).apply {
+                            player = exoPlayer
+                            useController = true
+                        }
+                    },
+                    update = { view ->
+                        view.player = exoPlayer
+                    }
+                )
+
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(16.dp)
                 ) {
-                    Column {
-                        Text(
-                            "MY LIVE TV",
-                            color = Color.White,
-                            fontSize = 25.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-
-                        Text(
-                            "Sistem IPTV Malaysia",
-                            color = Color.LightGray,
-                            fontSize = 14.sp
-                        )
-                    }
-
                     Button(
-                        onClick = { refreshPlaylist() },
-                        enabled = !loading
+                        onClick = {
+                            fullscreen = false
+                        }
                     ) {
-                        Text(
-                            if (loading) "Memuat..."
-                            else "↻ Refresh"
-                        )
+                        Text("Keluar Skrin Penuh")
                     }
                 }
 
-                Spacer(Modifier.height(14.dp))
-
-                if (loading) {
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth(),
-                        color = Accent
-                    )
-                }
-
-                if (loaded && errorMessage.isBlank()) {
+                Text(
+                    currentChannel?.name ?: "",
+                    color = Color.White,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(20.dp)
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(DarkBg)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(170.dp)
+                        .fillMaxHeight()
+                        .background(Color(0xFF101A2D))
+                        .padding(16.dp)
+                ) {
                     Text(
-                        "Playlist berjaya dimuatkan • ${channels.size} saluran",
-                        color = Color(0xFF65E6A5),
-                        fontSize = 13.sp
-                    )
-                }
-
-                if (errorMessage.isNotBlank()) {
-                    Text(
-                        errorMessage,
-                        color = Color(0xFFFF8585),
-                        fontSize = 13.sp
-                    )
-                }
-
-                if (currentChannel != null) {
-                    Spacer(Modifier.height(14.dp))
-
-                    Text(
-                        "Sedang dimainkan: ${currentChannel?.name}",
+                        "MY LIVE TV",
                         color = Accent,
-                        fontSize = 17.sp,
+                        fontSize = 22.sp,
                         fontWeight = FontWeight.Bold
                     )
 
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(30.dp))
 
-                    AndroidView(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(230.dp)
-                            .background(Color.Black),
-                        factory = { viewContext ->
-                            PlayerView(viewContext).apply {
-                                player = exoPlayer
-                                useController = true
-                            }
-                        },
-                        update = { view ->
-                            view.player = exoPlayer
-                        }
-                    )
+                    listOf(
+                        "Live TV",
+                        "Nasional",
+                        "Berita",
+                        "Sukan",
+                        "Hiburan",
+                        "Lain-lain"
+                    ).forEach { category ->
+                        Text(
+                            category,
+                            color = if (
+                                selectedCategory == category
+                            ) Accent else Color.White,
+                            fontSize = 16.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    selectedCategory = category
+                                }
+                                .padding(vertical = 13.dp)
+                        )
+                    }
                 }
 
-                Spacer(Modifier.height(14.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(22.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement =
+                            Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Text(
+                                "MY LIVE TV",
+                                color = Color.White,
+                                fontSize = 25.sp,
+                                fontWeight = FontWeight.Bold
+                            )
 
-                Text(
-                    "Senarai Saluran (${channels.size})",
-                    color = Accent,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                            Text(
+                                "Sistem IPTV Malaysia",
+                                color = Color.LightGray,
+                                fontSize = 14.sp
+                            )
+                        }
 
-                Spacer(Modifier.height(12.dp))
-
-                val filteredChannels =
-                    if (selectedCategory == "Live TV") {
-                        channels
-                    } else {
-                        channels.filter {
-                            it.category.equals(
-                                selectedCategory,
-                                ignoreCase = true
+                        Button(
+                            onClick = { refreshPlaylist() },
+                            enabled = !loading
+                        ) {
+                            Text(
+                                if (loading) "Memuat..."
+                                else "↻ Refresh"
                             )
                         }
                     }
 
-                if (channels.isEmpty()) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            if (loading) "Sedang memuat playlist..."
-                            else "Tiada saluran dipaparkan.",
-                            color = Color.LightGray,
-                            fontSize = 16.sp
+                    Spacer(Modifier.height(12.dp))
+
+                    if (loading) {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = Accent
                         )
                     }
-                } else if (filteredChannels.isEmpty()) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
+
+                    if (loaded && errorMessage.isBlank()) {
                         Text(
-                            "Tiada saluran dalam kategori ini.",
-                            color = Color.LightGray
+                            "Playlist berjaya dimuatkan • ${channels.size} saluran",
+                            color = Color(0xFF65E6A5),
+                            fontSize = 13.sp
                         )
                     }
-                } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(3),
-                        horizontalArrangement =
-                            Arrangement.spacedBy(12.dp),
-                        verticalArrangement =
-                            Arrangement.spacedBy(12.dp)
-                    ) {
-                        items(filteredChannels) { channel ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(
-                                        CardBg,
-                                        RoundedCornerShape(12.dp)
-                                    )
-                                    .clickable {
-                                        playChannel(channel)
-                                    }
-                                    .focusable()
-                                    .padding(16.dp),
-                                horizontalAlignment =
-                                    Alignment.CenterHorizontally
+
+                    if (errorMessage.isNotBlank()) {
+                        Text(
+                            errorMessage,
+                            color = Color(0xFFFF8585),
+                            fontSize = 13.sp
+                        )
+                    }
+
+                    if (currentChannel != null) {
+                        Spacer(Modifier.height(12.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement =
+                                Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                "Sedang dimainkan: ${currentChannel?.name}",
+                                color = Accent,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+
+                            Button(
+                                onClick = {
+                                    fullscreen = true
+                                }
                             ) {
-                                Text(
-                                    channel.name,
-                                    color = Color.White,
-                                    fontSize = 17.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Text("Skrin Penuh")
+                            }
+                        }
 
-                                Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(8.dp))
 
-                                Text(
-                                    channel.category,
-                                    color = Accent,
-                                    fontSize = 12.sp
+                        AndroidView(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp)
+                                .background(Color.Black),
+                            factory = { viewContext ->
+                                PlayerView(viewContext).apply {
+                                    player = exoPlayer
+                                    useController = true
+                                }
+                            },
+                            update = { view ->
+                                view.player = exoPlayer
+                            }
+                        )
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+
+                    Text(
+                        "Senarai Saluran (${channels.size})",
+                        color = Accent,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    Spacer(Modifier.height(12.dp))
+
+                    val filteredChannels =
+                        if (selectedCategory == "Live TV") {
+                            channels
+                        } else {
+                            channels.filter {
+                                it.category.equals(
+                                    selectedCategory,
+                                    true
                                 )
+                            }
+                        }
+
+                    if (channels.isEmpty()) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                if (loading) "Memuat playlist..."
+                                else "Tiada saluran dipaparkan.",
+                                color = Color.LightGray
+                            )
+                        }
+                    } else if (filteredChannels.isEmpty()) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "Tiada saluran dalam kategori ini.",
+                                color = Color.LightGray
+                            )
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            horizontalArrangement =
+                                Arrangement.spacedBy(12.dp),
+                            verticalArrangement =
+                                Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(filteredChannels) { channel ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(
+                                            CardBg,
+                                            RoundedCornerShape(12.dp)
+                                        )
+                                        .clickable {
+                                            playChannel(channel)
+                                        }
+                                        .focusable()
+                                        .padding(12.dp),
+                                    horizontalAlignment =
+                                        Alignment.CenterHorizontally
+                                ) {
+                                    if (channel.logoUrl.isNotBlank()) {
+                                        AsyncImage(
+                                            model = channel.logoUrl,
+                                            contentDescription =
+                                                channel.name,
+                                            modifier = Modifier.size(72.dp),
+                                            contentScale = ContentScale.Fit
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(72.dp)
+                                                .background(
+                                                    Color(0xFF263750),
+                                                    RoundedCornerShape(10.dp)
+                                                ),
+                                            contentAlignment =
+                                                Alignment.Center
+                                        ) {
+                                            Text(
+                                                "TV",
+                                                color = Accent,
+                                                fontSize = 25.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+
+                                    Spacer(Modifier.height(10.dp))
+
+                                    Text(
+                                        channel.name,
+                                        color = Color.White,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+
+                                    Spacer(Modifier.height(5.dp))
+
+                                    Text(
+                                        channel.category,
+                                        color = Accent,
+                                        fontSize = 12.sp
+                                    )
+                                }
                             }
                         }
                     }
