@@ -78,6 +78,15 @@ private val defaultChannels = listOf(
         pageUrl = "https://rtmklik.rtm.gov.my/live/tv/beritartm"),
     Channel("Sukan RTM", "Sukan",
         pageUrl = "https://rtmklik.rtm.gov.my/live/tv/sukanrtm"),
+
+    // SALURAN TAMBAHAN RTM
+    Channel("TV6", "Nasional",
+        pageUrl = "https://rtmklik.rtm.gov.my/live/tv/tv6"),
+    Channel("Dewan Rakyat", "Parlimen",
+        pageUrl = "https://rtmparlimen.rtm.gov.my/dewannegara.html"),
+    Channel("Dewan Negara", "Parlimen",
+        pageUrl = "https://rtmparlimen.rtm.gov.my/dewannegara.html"),
+
     Channel("TV3", "Hiburan",
         pageUrl = "https://browse.tonton.com.my/live/tv3"),
     Channel("8TV", "Hiburan",
@@ -205,6 +214,8 @@ private fun channelInitial(name: String): String {
         "Berita RTM" -> "BERITA"
         "Sukan RTM" -> "SUKAN"
         "Bernama TV" -> "BERNAMA"
+        "Dewan Rakyat" -> "RAKYAT"
+        "Dewan Negara" -> "NEGARA"
         else -> name.uppercase()
     }
 }
@@ -216,6 +227,9 @@ private fun channelColor(name: String): Color {
         "TV Okey" -> Color(0xFF00897B)
         "Berita RTM" -> Color(0xFFB71C1C)
         "Sukan RTM" -> Color(0xFF2E7D32)
+        "TV6" -> Color(0xFFEF6C00)
+        "Dewan Rakyat" -> Color(0xFF455A64)
+        "Dewan Negara" -> Color(0xFF6D4C41)
         "TV3" -> Color(0xFF3949AB)
         "8TV" -> Color(0xFFAD1457)
         "TV9" -> Color(0xFF00838F)
@@ -455,7 +469,6 @@ fun MyLiveTV() {
                 httpFactory.setUserAgent(selectedUserAgent)
 
                 // GUNA REFERER DARIPADA EXTVLCOPT
-                // Jika tiada, kekalkan tetapan asal tvmalay.my.
                 val requestHeaders = if (channel.referrer.isNotBlank()) {
                     mapOf(
                         "Referer" to channel.referrer
