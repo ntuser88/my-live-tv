@@ -83,14 +83,23 @@ private val defaultChannels = listOf(
     Channel("TV6", "Nasional",
         pageUrl = "https://rtmklik.rtm.gov.my/"),
 
+    // SALURAN MEDIA PRIMA
     Channel("TV3", "Hiburan",
         pageUrl = "https://browse.tonton.com.my/live/tv3"),
     Channel("8TV", "Hiburan",
         pageUrl = "https://browse.tonton.com.my/live/8tv"),
     Channel("TV9", "Hiburan",
         pageUrl = "https://browse.tonton.com.my/live/tv9"),
+
+    // SALURAN BERITA
     Channel("Bernama TV", "Berita",
-        pageUrl = "https://www.youtube.com/watch?v=xhOiKF1eCI0")
+        pageUrl = "https://www.youtube.com/watch?v=xhOiKF1eCI0"),
+
+    // SALURAN TAMBAHAN MALAYSIA
+    Channel("Awesome TV", "Hiburan"),
+    Channel("TV AlHijrah", "Nasional"),
+    Channel("TVS", "Nasional"),
+    Channel("Suke TV", "Hiburan")
 )
 
 // BACA NAMA SALURAN TANPA LABEL TAMBAHAN
@@ -141,7 +150,6 @@ private fun parseM3U(content: String): List<Channel> {
                     )
                 )
 
-                // RESET ARAHAN UNTUK SALURAN SETERUSNYA
                 name = ""
                 userAgent = ""
                 referrer = ""
@@ -211,6 +219,10 @@ private fun channelInitial(name: String): String {
         "Berita RTM" -> "BERITA"
         "Sukan RTM" -> "SUKAN"
         "Bernama TV" -> "BERNAMA"
+        "Awesome TV" -> "AWESOME"
+        "TV AlHijrah" -> "ALHIJRAH"
+        "TVS" -> "TVS"
+        "Suke TV" -> "SUKE"
         else -> name.uppercase()
     }
 }
@@ -228,6 +240,10 @@ private fun channelColor(name: String): Color {
         "8TV" -> Color(0xFFAD1457)
         "TV9" -> Color(0xFF00838F)
         "Bernama TV" -> Color(0xFF455A64)
+        "Awesome TV" -> Color(0xFF6A1B9A)
+        "TV AlHijrah" -> Color(0xFF00897B)
+        "TVS" -> Color(0xFF1565C0)
+        "Suke TV" -> Color(0xFFE65100)
         else -> Color(0xFF263750)
     }
 }
@@ -335,7 +351,6 @@ fun MyLiveTV() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // HTTP FACTORY BOLEH DIUBAH MENGIKUT SALURAN
     val httpFactory = remember {
         DefaultHttpDataSource.Factory()
             .setUserAgent(DEFAULT_USER_AGENT)
@@ -456,13 +471,11 @@ fun MyLiveTV() {
             try {
                 closeWebPlayer()
 
-                // GUNA USER-AGENT DARIPADA EXTVLCOPT
                 val selectedUserAgent =
                     channel.userAgent.ifBlank { DEFAULT_USER_AGENT }
 
                 httpFactory.setUserAgent(selectedUserAgent)
 
-                // GUNA REFERER DARIPADA EXTVLCOPT
                 val requestHeaders = if (channel.referrer.isNotBlank()) {
                     mapOf(
                         "Referer" to channel.referrer
