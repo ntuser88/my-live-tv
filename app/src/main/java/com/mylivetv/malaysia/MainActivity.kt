@@ -54,42 +54,24 @@ data class Channel(
 )
 
 private val defaultChannels = listOf(
-    Channel(
-        "TV1", "Nasional",
-        pageUrl = "https://rtmklik.rtm.gov.my/live/tv/tv1"
-    ),
-    Channel(
-        "TV2", "Nasional",
-        pageUrl = "https://rtmklik.rtm.gov.my/live/tv/tv2"
-    ),
-    Channel(
-        "TV Okey", "Nasional",
-        pageUrl = "https://rtmklik.rtm.gov.my/live/tv/tvokey"
-    ),
-    Channel(
-        "Berita RTM", "Berita",
-        pageUrl = "https://rtmklik.rtm.gov.my/live/tv/beritartm"
-    ),
-    Channel(
-        "Sukan RTM", "Sukan",
-        pageUrl = "https://rtmklik.rtm.gov.my/live/tv/sukanrtm"
-    ),
-    Channel(
-        "TV3", "Hiburan",
-        pageUrl = "https://browse.tonton.com.my/live/tv3"
-    ),
-    Channel(
-        "8TV", "Hiburan",
-        pageUrl = "https://browse.tonton.com.my/live/8tv"
-    ),
-    Channel(
-        "TV9", "Hiburan",
-        pageUrl = "https://browse.tonton.com.my/live/tv9"
-    ),
-    Channel(
-        "Bernama TV", "Berita",
-        pageUrl = "https://www.youtube.com/watch?v=xhOiKF1eCI0"
-    )
+    Channel("TV1", "Nasional",
+        pageUrl = "https://rtmklik.rtm.gov.my/live/tv/tv1"),
+    Channel("TV2", "Nasional",
+        pageUrl = "https://rtmklik.rtm.gov.my/live/tv/tv2"),
+    Channel("TV Okey", "Nasional",
+        pageUrl = "https://rtmklik.rtm.gov.my/live/tv/tvokey"),
+    Channel("Berita RTM", "Berita",
+        pageUrl = "https://rtmklik.rtm.gov.my/live/tv/beritartm"),
+    Channel("Sukan RTM", "Sukan",
+        pageUrl = "https://rtmklik.rtm.gov.my/live/tv/sukanrtm"),
+    Channel("TV3", "Hiburan",
+        pageUrl = "https://browse.tonton.com.my/live/tv3"),
+    Channel("8TV", "Hiburan",
+        pageUrl = "https://browse.tonton.com.my/live/8tv"),
+    Channel("TV9", "Hiburan",
+        pageUrl = "https://browse.tonton.com.my/live/tv9"),
+    Channel("Bernama TV", "Berita",
+        pageUrl = "https://www.youtube.com/watch?v=xhOiKF1eCI0")
 )
 
 private fun parseM3U(content: String): List<Channel> {
@@ -195,7 +177,10 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun ChannelLogo(channel: Channel, size: androidx.compose.ui.unit.Dp = 52.dp) {
+private fun ChannelLogo(
+    channel: Channel,
+    size: androidx.compose.ui.unit.Dp = 52.dp
+) {
     Box(
         modifier = Modifier
             .size(size)
@@ -268,6 +253,14 @@ fun MyLiveTV() {
         currentChannel = null
     }
 
+    fun closePlayer() {
+        closeWebPlayer()
+        exoPlayer.pause()
+        exoPlayer.clearMediaItems()
+        currentChannel = null
+        fullscreen = false
+    }
+
     fun refreshPlaylist() {
         if (loading) return
 
@@ -280,12 +273,12 @@ fun MyLiveTV() {
                 channels = mergeChannels(playlist)
                 loaded = true
 
-                currentChannel = null
-                fullscreen = false
-                closeWebPlayer()
+                closePlayer()
                 exoPlayer.stop()
 
-                val available = channels.count { it.url.isNotBlank() }
+                val available = channels.count {
+                    it.url.isNotBlank()
+                }
 
                 if (available == 0) {
                     errorMessage =
@@ -308,10 +301,11 @@ fun MyLiveTV() {
             fullscreen = false
         } else if (webPageUrl.isNotBlank()) {
             val browser = webViewRef
+
             if (browser != null && browser.canGoBack()) {
                 browser.goBack()
             } else {
-                closeWebPlayer()
+                closePlayer()
             }
         } else {
             exoPlayer.pause()
@@ -347,7 +341,7 @@ fun MyLiveTV() {
                 exoPlayer.play()
 
                 currentChannel = channel
-                fullscreen = true
+                fullscreen = false
             } catch (e: Exception) {
                 errorMessage = "Ralat pemain: ${e.message}"
             }
@@ -356,7 +350,7 @@ fun MyLiveTV() {
             exoPlayer.pause()
             currentChannel = channel
             webPageUrl = channel.pageUrl
-            fullscreen = true
+            fullscreen = false
         } else {
             errorMessage = "${channel.name}: Sumber siaran belum tersedia."
         }
@@ -372,7 +366,6 @@ fun MyLiveTV() {
                     .background(Color.Black)
             ) {
                 if (webPageUrl.isNotBlank()) {
-
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
                         factory = { viewContext ->
@@ -428,9 +421,7 @@ fun MyLiveTV() {
                             }
                         }
                     )
-
                 } else {
-
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
                         factory = {
@@ -445,15 +436,26 @@ fun MyLiveTV() {
                     )
                 }
 
-                Button(
+                // BUTANG X KECIL - KELUAR FULL SCREEN SAHAJA
+                IconButton(
                     onClick = {
                         fullscreen = false
                     },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(16.dp)
+                        .padding(12.dp)
+                        .size(38.dp)
+                        .background(
+                            Color(0x99000000),
+                            RoundedCornerShape(50)
+                        )
                 ) {
-                    Text("✕ Keluar")
+                    Text(
+                        "✕",
+                        color = Color.White,
+                        fontSize = 21.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
 
                 Text(
@@ -523,7 +525,7 @@ fun MyLiveTV() {
                                     .padding(bottom = 8.dp)
                                     .background(
                                         if (selected)
-                                            Color(0xFF203C59)
+                                            Color(0xFF087FA5)
                                         else
                                             CardBg,
                                         RoundedCornerShape(10.dp)
@@ -544,10 +546,9 @@ fun MyLiveTV() {
                                 ) {
                                     Text(
                                         channel.name,
-                                        color = if (selected)
-                                            Accent else Color.White,
+                                        color = Color.White,
                                         fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.ExtraBold
                                     )
 
                                     Text(
@@ -560,6 +561,15 @@ fun MyLiveTV() {
                                         else
                                             Color.LightGray,
                                         fontSize = 9.sp
+                                    )
+                                }
+
+                                if (selected) {
+                                    Text(
+                                        "✓",
+                                        color = Color.White,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold
                                     )
                                 }
                             }
@@ -599,7 +609,9 @@ fun MyLiveTV() {
                 ) {
                     if (loading) {
                         CircularProgressIndicator(color = Accent)
+
                         Spacer(Modifier.height(14.dp))
+
                         Text(
                             "Memuat playlist...",
                             color = Color.White
@@ -629,7 +641,7 @@ fun MyLiveTV() {
                             Spacer(Modifier.height(8.dp))
 
                             Text(
-                                "Siaran dijeda daripada paparan skrin penuh.",
+                                "Siaran sedia dimainkan.",
                                 color = Color.LightGray,
                                 fontSize = 13.sp
                             )
@@ -644,7 +656,7 @@ fun MyLiveTV() {
                                     }
                                 }
                             ) {
-                                Text("▶ Tonton Semula")
+                                Text("⛶ Skrin Penuh")
                             }
                         } else {
                             Text(
@@ -675,6 +687,7 @@ fun MyLiveTV() {
 
                     if (loaded) {
                         Spacer(Modifier.height(12.dp))
+
                         Text(
                             "Playlist berjaya dikemas kini",
                             color = Color(0xFF65E6A5),
