@@ -212,6 +212,54 @@ private fun mergeChannels(playlist: List<Channel>): List<Channel> {
     }
 }
 
+// BINA HEADER KHUSUS UNTUK SETIAP SALURAN
+private fun createChannelMediaSource(
+    context: android.content.Context,
+    channel: Channel
+): androidx.media3.exoplayer.source.MediaSource {
+
+    val selectedUserAgent =
+        channel.userAgent.ifBlank { DEFAULT_USER_AGENT }
+
+    val headers = mutableMapOf<String, String>()
+
+    if (channel.referrer.isNotBlank()) {
+        headers["Referer"] = channel.referrer
+
+        try {
+            val referrerUri = Uri.parse(channel.referrer)
+            val scheme = referrerUri.scheme
+            val host = referrerUri.host
+
+            if (!scheme.isNullOrBlank() && !host.isNullOrBlank()) {
+                headers["Origin"] = "$scheme://$host"
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    val httpFactory = DefaultHttpDataSource.Factory()
+        .setUserAgent(selectedUserAgent)
+        .setAllowCrossProtocolRedirects(true)
+        .setDefaultRequestProperties(headers)
+
+    val mediaSourceFactory = DefaultMediaSourceFactory(context)
+        .setDataSourceFactory(httpFactory)
+
+    val mediaItem = MediaItem.Builder()
+        .setUri(channel.url)
+        .apply {
+            if (channel.url.substringBefore("?")
+                    .endsWith(".m3u8", true)
+            ) {
+                setMimeType(MimeTypes.APPLICATION_M3U8)
+            }
+        }
+        .build()
+
+    return mediaSourceFactory.createMediaSource(mediaItem)
+}
+
 // LOGO SALURAN
 private fun channelInitial(name: String): String {
     return when (name) {
@@ -351,25 +399,10 @@ fun MyLiveTV() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val httpFactory = remember {
-        DefaultHttpDataSource.Factory()
-            .setUserAgent(DEFAULT_USER_AGENT)
-            .setAllowCrossProtocolRedirects(true)
-            .setDefaultRequestProperties(
-                mapOf(
-                    "Referer" to "https://tvmalay.my/",
-                    "Origin" to "https://tvmalay.my"
-                )
-            )
-    }
-
+    // EXOPLAYER TANPA HEADER GLOBAL
+    // HEADER DITETAPKAN KHUSUS KETIKA SALURAN DIPILIH
     val exoPlayer = remember {
-        val mediaSourceFactory = DefaultMediaSourceFactory(context)
-            .setDataSourceFactory(httpFactory)
-
-        ExoPlayer.Builder(context)
-            .setMediaSourceFactory(mediaSourceFactory)
-            .build()
+        ExoPlayer.Builder(context).build()
     }
 
     DisposableEffect(exoPlayer) {
@@ -471,36 +504,16 @@ fun MyLiveTV() {
             try {
                 closeWebPlayer()
 
-                val selectedUserAgent =
-                    channel.userAgent.ifBlank { DEFAULT_USER_AGENT }
+                exoPlayer.pause()
+                exoPlayer.clearMediaItems()
 
-                httpFactory.setUserAgent(selectedUserAgent)
+                // BINA MEDIA SOURCE DENGAN HEADER SALURAN SENDIRI
+                val mediaSource = createChannelMediaSource(
+                    context,
+                    channel
+                )
 
-                val requestHeaders = if (channel.referrer.isNotBlank()) {
-                    mapOf(
-                        "Referer" to channel.referrer
-                    )
-                } else {
-                    mapOf(
-                        "Referer" to "https://tvmalay.my/",
-                        "Origin" to "https://tvmalay.my"
-                    )
-                }
-
-                httpFactory.setDefaultRequestProperties(requestHeaders)
-
-                val mediaItem = MediaItem.Builder()
-                    .setUri(channel.url)
-                    .apply {
-                        if (channel.url.substringBefore("?")
-                                .endsWith(".m3u8", true)
-                        ) {
-                            setMimeType(MimeTypes.APPLICATION_M3U8)
-                        }
-                    }
-                    .build()
-
-                exoPlayer.setMediaItem(mediaItem)
+                exoPlayer.setMediaSource(mediaSource)
                 exoPlayer.prepare()
                 exoPlayer.play()
 
