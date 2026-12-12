@@ -81,11 +81,7 @@ private val defaultChannels = listOf(
 
     // SALURAN TAMBAHAN RTM
     Channel("TV6", "Nasional",
-        pageUrl = "https://rtmklik.rtm.gov.my/live/tv/tv6"),
-    Channel("Dewan Rakyat", "Parlimen",
-        pageUrl = "https://rtmparlimen.rtm.gov.my/dewannegara.html"),
-    Channel("Dewan Negara", "Parlimen",
-        pageUrl = "https://rtmparlimen.rtm.gov.my/dewannegara.html"),
+        pageUrl = "https://rtmklik.rtm.gov.my/"),
 
     Channel("TV3", "Hiburan",
         pageUrl = "https://browse.tonton.com.my/live/tv3"),
