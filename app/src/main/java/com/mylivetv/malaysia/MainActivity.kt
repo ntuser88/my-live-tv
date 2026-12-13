@@ -337,7 +337,7 @@ private fun sanitizeExportFileName(rawName: String): String {
     return if (cleaned.endsWith(".m3u", ignoreCase = true)) cleaned else "$cleaned.m3u"
 }
 
-// PENJANA FAIL M3U UNTUK EXPORT (TERMASUK FAVORITE, COOKIE, AUTH & DRM)
+// PENJANA FAIL M3U UNTUK EXPORT (TERMASUK FAVORITE, FOLDER, COOKIE, AUTH & DRM)
 private fun buildM3UContent(channels: List<Channel>): String {
     val sb = StringBuilder("#EXTM3U\n")
 
@@ -1165,7 +1165,7 @@ private fun channelLogoUrl(name: String): String {
     return "https://drive.google.com/uc?export=download&id=$id"
 }
 
-// SIMPAN & BACA FOLDER, PLAYLIST, FAVORITE, SALURAN DIPADAM + TETAPAN TERAKHIR
+// SIMPAN & BACA FOLDER, SALURAN FOLDER, PLAYLIST, FAVORITE, SALURAN DIPADAM + TETAPAN TERAKHIR
 private fun isSameChannel(a: Channel, b: Channel): Boolean {
     return a.name.equals(b.name, ignoreCase = true) &&
         a.url == b.url &&
@@ -1174,6 +1174,65 @@ private fun isSameChannel(a: Channel, b: Channel): Boolean {
 
 private fun channelDeleteKey(channel: Channel): String {
     return "${channel.name.trim().lowercase()}|${channel.url.trim()}|${channel.pageUrl.trim()}"
+}
+
+private fun channelListToJsonArray(channels: List<Channel>): JSONArray {
+    val array = JSONArray()
+    channels.forEach { ch ->
+        array.put(
+            JSONObject().apply {
+                put("name", ch.name)
+                put("category", ch.category)
+                put("url", ch.url)
+                put("pageUrl", ch.pageUrl)
+                put("userAgent", ch.userAgent)
+                put("referrer", ch.referrer)
+                put("cookie", ch.cookie)
+                put("authorization", ch.authorization)
+                if (ch.customHeaders.isNotEmpty()) {
+                    val hObj = JSONObject()
+                    ch.customHeaders.forEach { (k, v) -> hObj.put(k, v) }
+                    put("customHeaders", hObj)
+                }
+                put("drmType", ch.drmType)
+                put("licenseKey", ch.licenseKey)
+            }
+        )
+    }
+    return array
+}
+
+private fun jsonArrayToChannelList(array: JSONArray): List<Channel> {
+    val result = mutableListOf<Channel>()
+    for (i in 0 until array.length()) {
+        val obj = array.optJSONObject(i) ?: continue
+        val customMap = mutableMapOf<String, String>()
+        val headersObj = obj.optJSONObject("customHeaders")
+        if (headersObj != null) {
+            val keys = headersObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                customMap[k] = headersObj.optString(k, "")
+            }
+        }
+        val ch = Channel(
+            name = obj.optString("name", ""),
+            category = obj.optString("category", "Lain-lain"),
+            url = obj.optString("url", ""),
+            pageUrl = obj.optString("pageUrl", ""),
+            userAgent = obj.optString("userAgent", ""),
+            referrer = obj.optString("referrer", ""),
+            cookie = obj.optString("cookie", ""),
+            authorization = obj.optString("authorization", ""),
+            customHeaders = customMap,
+            drmType = obj.optString("drmType", ""),
+            licenseKey = obj.optString("licenseKey", "")
+        )
+        if (ch.name.isNotBlank()) {
+            result.add(ch)
+        }
+    }
+    return result
 }
 
 private fun readDeletedChannelKeys(context: Context, playlistId: String): Set<String> {
@@ -1227,66 +1286,45 @@ private fun saveFolders(context: Context, folders: List<PlaylistFolder>) {
         .edit().putString("folders", array.toString()).apply()
 }
 
-private fun readFavoriteChannels(context: Context): List<Channel> {
+private fun readFolderChannels(context: Context): Map<String, List<Channel>> {
     val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    val result = mutableListOf<Channel>()
+    val result = mutableMapOf<String, List<Channel>>()
     try {
-        val array = JSONArray(prefs.getString("favorite_channels", "[]"))
-        for (i in 0 until array.length()) {
-            val obj = array.getJSONObject(i)
-            val customMap = mutableMapOf<String, String>()
-            val headersObj = obj.optJSONObject("customHeaders")
-            if (headersObj != null) {
-                val keys = headersObj.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    customMap[k] = headersObj.optString(k, "")
-                }
-            }
-            result.add(
-                Channel(
-                    name = obj.optString("name", ""),
-                    category = obj.optString("category", "Lain-lain"),
-                    url = obj.optString("url", ""),
-                    pageUrl = obj.optString("pageUrl", ""),
-                    userAgent = obj.optString("userAgent", ""),
-                    referrer = obj.optString("referrer", ""),
-                    cookie = obj.optString("cookie", ""),
-                    authorization = obj.optString("authorization", ""),
-                    customHeaders = customMap,
-                    drmType = obj.optString("drmType", ""),
-                    licenseKey = obj.optString("licenseKey", "")
-                )
-            )
+        val rootObj = JSONObject(prefs.getString("folder_channels_map", "{}"))
+        val keys = rootObj.keys()
+        while (keys.hasNext()) {
+            val folderId = keys.next()
+            val arr = rootObj.optJSONArray(folderId) ?: continue
+            result[folderId] = jsonArrayToChannelList(arr)
         }
     } catch (_: Exception) {
     }
-    return result.filter { it.name.isNotBlank() }
+    return result
+}
+
+private fun saveFolderChannels(context: Context, map: Map<String, List<Channel>>) {
+    val rootObj = JSONObject()
+    map.forEach { (folderId, list) ->
+        if (list.isNotEmpty()) {
+            rootObj.put(folderId, channelListToJsonArray(list))
+        }
+    }
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .edit().putString("folder_channels_map", rootObj.toString()).apply()
+}
+
+private fun readFavoriteChannels(context: Context): List<Channel> {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    return try {
+        val array = JSONArray(prefs.getString("favorite_channels", "[]"))
+        jsonArrayToChannelList(array)
+    } catch (_: Exception) {
+        emptyList()
+    }
 }
 
 private fun saveFavoriteChannels(context: Context, favorites: List<Channel>) {
-    val array = JSONArray()
-    favorites.forEach { ch ->
-        array.put(
-            JSONObject().apply {
-                put("name", ch.name)
-                put("category", ch.category)
-                put("url", ch.url)
-                put("pageUrl", ch.pageUrl)
-                put("userAgent", ch.userAgent)
-                put("referrer", ch.referrer)
-                put("cookie", ch.cookie)
-                put("authorization", ch.authorization)
-                if (ch.customHeaders.isNotEmpty()) {
-                    val hObj = JSONObject()
-                    ch.customHeaders.forEach { (k, v) -> hObj.put(k, v) }
-                    put("customHeaders", hObj)
-                }
-                put("drmType", ch.drmType)
-                put("licenseKey", ch.licenseKey)
-            }
-        )
-    }
+    val array = channelListToJsonArray(favorites)
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         .edit().putString("favorite_channels", array.toString()).apply()
 }
@@ -1800,8 +1838,14 @@ fun MyLiveTV() {
     var folders by remember {
         mutableStateOf(readSavedFolders(context))
     }
+    var folderChannels by remember {
+        mutableStateOf(readFolderChannels(context))
+    }
     var expandedFolderIds by remember {
         mutableStateOf(setOf<String>())
+    }
+    var activeFolderId by remember {
+        mutableStateOf<String?>(null)
     }
     var playlists by remember {
         mutableStateOf(readSavedPlaylists(context))
@@ -1860,6 +1904,11 @@ fun MyLiveTV() {
     var showDrawer by remember { mutableStateOf(true) }
     var showOverlayControls by remember { mutableStateOf(true) }
     var searchQuery by remember { mutableStateOf("") }
+
+    // STATE ADD TO (FAVORITE / FOLDER) UNTUK SALURAN TV
+    var channelToAddTo by remember { mutableStateOf<Channel?>(null) }
+    var quickFolderInput by remember { mutableStateOf("") }
+    var showQuickFolderField by remember { mutableStateOf(false) }
 
     // STATE FOLDER, TAMBAH, EDIT, EXPORT PLAYLIST & PENGESAHAN PADAM SALURAN
     var showCreateFolderDialog by remember { mutableStateOf(false) }
@@ -1991,6 +2040,28 @@ fun MyLiveTV() {
         }
     }
 
+    fun toggleChannelInFolder(folder: PlaylistFolder, channel: Channel) {
+        val currentList = folderChannels[folder.id].orEmpty()
+        val exists = currentList.any { isSameChannel(it, channel) }
+        val updatedList = if (exists) {
+            currentList.filterNot { isSameChannel(it, channel) }
+        } else {
+            currentList + channel
+        }
+        val updatedMap = if (updatedList.isEmpty()) {
+            folderChannels - folder.id
+        } else {
+            folderChannels + (folder.id to updatedList)
+        }
+        folderChannels = updatedMap
+        saveFolderChannels(context, updatedMap)
+        toastMessage = if (exists) {
+            "📁 ${channel.name} dibuang dari ${folder.name}"
+        } else {
+            "✓ ${channel.name} ditambah ke folder ${folder.name}"
+        }
+    }
+
     LaunchedEffect(toastMessage) {
         if (toastMessage.isNotBlank()) {
             delay(3000)
@@ -2103,11 +2174,24 @@ fun MyLiveTV() {
     fun confirmDeleteChannel() {
         val target = channelToDelete ?: return
         channelErrors = channelErrors - channelDeleteKey(target)
+        val currentFolderId = activeFolderId
+
         if (showFavorites) {
             val updatedFavs = favoriteChannels.filterNot { isSameChannel(it, target) }
             favoriteChannels = updatedFavs
             saveFavoriteChannels(context, updatedFavs)
             toastMessage = "✓ ${target.name} dipadam dari Favorite."
+        } else if (currentFolderId != null) {
+            val folderName = folders.firstOrNull { it.id == currentFolderId }?.name ?: "Folder"
+            val updatedList = folderChannels[currentFolderId].orEmpty().filterNot { isSameChannel(it, target) }
+            val updatedMap = if (updatedList.isEmpty()) {
+                folderChannels - currentFolderId
+            } else {
+                folderChannels + (currentFolderId to updatedList)
+            }
+            folderChannels = updatedMap
+            saveFolderChannels(context, updatedMap)
+            toastMessage = "✓ ${target.name} dipadam dari $folderName."
         } else {
             channels = channels.filterNot { isSameChannel(it, target) }
             saveDeletedChannel(context, activePlaylist.id, target)
@@ -2184,6 +2268,11 @@ fun MyLiveTV() {
 
     fun exportFavoritePlaylist() {
         launchM3UExport("MyLiveTV_Favorite", favoriteChannels)
+    }
+
+    fun exportFolderChannels(folder: PlaylistFolder) {
+        val list = folderChannels[folder.id].orEmpty()
+        launchM3UExport("Folder_${folder.name}", list)
     }
 
     fun exportPlaylistSource(source: PlaylistSource) {
@@ -2298,7 +2387,11 @@ fun MyLiveTV() {
         }
     }
 
-    val activeChannelList = if (showFavorites) favoriteChannels else channels
+    val activeChannelList = when {
+        showFavorites -> favoriteChannels
+        activeFolderId != null -> folderChannels[activeFolderId].orEmpty()
+        else -> channels
+    }
 
     val categories = remember(activeChannelList) {
         listOf("Semua") + activeChannelList
@@ -2378,17 +2471,18 @@ fun MyLiveTV() {
 
                 closePlayer()
                 exoPlayer.stop()
-                if (!showFavorites) {
+                if (!showFavorites && activeFolderId == null) {
                     toastMessage = "✓ ${channels.size} saluran dimuatkan • ${source.name}"
                 }
 
                 if (restoreLastChannel && !showPlaylistMenu) {
                     val lastName = readLastChannelName(context)
                     if (lastName.isNotBlank()) {
+                        val allFolderSaved = folderChannels.values.flatten()
                         val searchPool = if (showFavorites) {
-                            favoriteChannels + channels
+                            favoriteChannels + channels + allFolderSaved
                         } else {
-                            channels + favoriteChannels
+                            channels + favoriteChannels + allFolderSaved
                         }
                         val lastChannel = searchPool.firstOrNull {
                             it.name.equals(lastName, ignoreCase = true)
@@ -2412,6 +2506,7 @@ fun MyLiveTV() {
 
         showFavorites = false
         saveShowFavorites(context, false)
+        activeFolderId = null
         activePlaylist = source
         saveActivePlaylistId(context, source.id)
         if (source.folderId.isNotBlank()) {
@@ -2424,6 +2519,17 @@ fun MyLiveTV() {
         searchQuery = ""
 
         refreshPlaylist(source, restoreLastChannel = false)
+    }
+
+    fun openFolderChannels(folder: PlaylistFolder) {
+        showFavorites = false
+        saveShowFavorites(context, false)
+        activeFolderId = folder.id
+        expandedFolderIds = expandedFolderIds + folder.id
+        showPlaylistMenu = false
+        saveShowPlaylistMenu(context, false)
+        selectedCategory = "Semua"
+        saveLastCategory(context, "Semua")
     }
 
     // FUNGSI URUS FOLDER (CIPTA, EDIT, PADAM)
@@ -2473,6 +2579,16 @@ fun MyLiveTV() {
         saveFolders(context, folders)
         expandedFolderIds = expandedFolderIds - folder.id
 
+        if (folderChannels.containsKey(folder.id)) {
+            val updatedFolderCh = folderChannels - folder.id
+            folderChannels = updatedFolderCh
+            saveFolderChannels(context, updatedFolderCh)
+        }
+
+        if (activeFolderId == folder.id) {
+            activeFolderId = null
+        }
+
         val updatedPlaylists = playlists.map {
             if (it.folderId == folder.id) it.copy(folderId = "") else it
         }
@@ -2481,7 +2597,7 @@ fun MyLiveTV() {
         if (activePlaylist.folderId == folder.id) {
             activePlaylist = activePlaylist.copy(folderId = "")
         }
-        toastMessage = "✓ Folder \"${folder.name}\" dipadam (playlist dialih ke Umum)."
+        toastMessage = "✓ Folder \"${folder.name}\" dipadam."
     }
 
     // PEMILIH FAIL M3U TEMPATAN (UPLOAD PLAYLIST)
@@ -2885,7 +3001,7 @@ fun MyLiveTV() {
     // Kad Playlist dalam Menu Setting (Urus Folder & Playlist)
     @Composable
     fun PlaylistManageCard(source: PlaylistSource, insideFolder: Boolean = false) {
-        val active = !showFavorites && activePlaylist.id == source.id
+        val active = !showFavorites && activeFolderId == null && activePlaylist.id == source.id
         val isLocal = source.url.startsWith("local://")
 
         Row(
@@ -3295,6 +3411,7 @@ fun MyLiveTV() {
                                 .clickable {
                                     showFavorites = true
                                     saveShowFavorites(context, true)
+                                    activeFolderId = null
                                     selectedCategory = "Semua"
                                     saveLastCategory(context, "Semua")
                                 }
@@ -3312,8 +3429,10 @@ fun MyLiveTV() {
                     // Tab Folder + Playlist di dalamnya
                     folders.forEach { folder ->
                         val folderPlaylists = playlists.filter { it.folderId == folder.id }
+                        val savedChCount = folderChannels[folder.id]?.size ?: 0
+                        val isFolderSelected = !showFavorites && activeFolderId == folder.id
                         val isExpanded = folder.id in expandedFolderIds
-                        val hasActiveChild = !showFavorites && activePlaylist.folderId == folder.id
+                        val hasActiveChild = !showFavorites && activeFolderId == null && activePlaylist.folderId == folder.id
 
                         item(key = "folder_tab_${folder.id}") {
                             var focused by remember(folder.id) { mutableStateOf(false) }
@@ -3323,6 +3442,7 @@ fun MyLiveTV() {
                                     .background(
                                         color = when {
                                             focused -> FocusChannelBg
+                                            isFolderSelected -> Color(0xFF392363)
                                             hasActiveChild -> Color(0xFF2B1E4A)
                                             isExpanded -> Color(0xFF1D1A36)
                                             else -> Color(0xFF111B2E)
@@ -3330,10 +3450,10 @@ fun MyLiveTV() {
                                         shape = RoundedCornerShape(8.dp)
                                     )
                                     .border(
-                                        width = 1.dp,
+                                        width = if (isFolderSelected) 1.5.dp else 1.dp,
                                         color = when {
                                             focused -> FocusChannelBorder
-                                            hasActiveChild || isExpanded -> FolderPurple
+                                            isFolderSelected || hasActiveChild || isExpanded -> FolderPurple
                                             else -> Color(0x33FFFFFF)
                                         },
                                         shape = RoundedCornerShape(8.dp)
@@ -3341,26 +3461,35 @@ fun MyLiveTV() {
                                     .onFocusChanged { focused = it.isFocused }
                                     .focusable()
                                     .clickable {
-                                        expandedFolderIds = if (isExpanded) {
-                                            expandedFolderIds - folder.id
+                                        if (isFolderSelected) {
+                                            expandedFolderIds = if (isExpanded) {
+                                                expandedFolderIds - folder.id
+                                            } else {
+                                                expandedFolderIds + folder.id
+                                            }
                                         } else {
-                                            expandedFolderIds + folder.id
+                                            openFolderChannels(folder)
                                         }
                                     }
                                     .padding(horizontal = 10.dp, vertical = 5.dp)
                             ) {
+                                val countLabel = if (folderPlaylists.isNotEmpty()) {
+                                    " ($savedChCount • ${folderPlaylists.size}P)"
+                                } else {
+                                    " ($savedChCount)"
+                                }
                                 Text(
-                                    text = "${if (isExpanded) "📂" else "📁"} ${folder.name} (${folderPlaylists.size})",
-                                    color = if (hasActiveChild || isExpanded) FolderPurple else Color(0xFFD0DCEB),
+                                    text = "${if (isFolderSelected || isExpanded) "📂" else "📁"} ${folder.name}$countLabel",
+                                    color = if (isFolderSelected || hasActiveChild || isExpanded) FolderPurple else Color(0xFFD0DCEB),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
                         }
 
-                        if (isExpanded) {
+                        if (isExpanded && folderPlaylists.isNotEmpty()) {
                             items(folderPlaylists, key = { "folder_pl_${it.id}" }) { source ->
-                                val active = !showFavorites && activePlaylist.id == source.id
+                                val active = !showFavorites && activeFolderId == null && activePlaylist.id == source.id
                                 var focused by remember(source.id) { mutableStateOf(false) }
 
                                 Box(
@@ -3385,12 +3514,7 @@ fun MyLiveTV() {
                                         .onFocusChanged { focused = it.isFocused }
                                         .focusable()
                                         .clickable {
-                                            if (showFavorites) {
-                                                showFavorites = false
-                                                saveShowFavorites(context, false)
-                                                selectedCategory = "Semua"
-                                                saveLastCategory(context, "Semua")
-                                            } else if (!active) {
+                                            if (!active) {
                                                 selectPlaylist(source)
                                             }
                                         }
@@ -3409,7 +3533,7 @@ fun MyLiveTV() {
 
                     // Tab Playlist Umum (Luar Folder)
                     items(ungroupedPlaylists, key = { it.id }) { source ->
-                        val active = !showFavorites && activePlaylist.id == source.id
+                        val active = !showFavorites && activeFolderId == null && activePlaylist.id == source.id
                         var focused by remember(source.id) { mutableStateOf(false) }
 
                         Box(
@@ -3434,11 +3558,15 @@ fun MyLiveTV() {
                                 .onFocusChanged { focused = it.isFocused }
                                 .focusable()
                                 .clickable {
-                                    if (showFavorites) {
+                                    if (showFavorites || activeFolderId != null) {
                                         showFavorites = false
                                         saveShowFavorites(context, false)
+                                        activeFolderId = null
                                         selectedCategory = "Semua"
                                         saveLastCategory(context, "Semua")
+                                        if (activePlaylist.id != source.id) {
+                                            selectPlaylist(source)
+                                        }
                                     } else if (!active) {
                                         selectPlaylist(source)
                                     }
@@ -3518,10 +3646,13 @@ fun MyLiveTV() {
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = if (showFavorites && favoriteChannels.isEmpty()) {
-                                        "Tiada saluran kegemaran lagi.\nTekan ikon ☆ pada mana-mana saluran untuk simpan."
-                                    } else {
-                                        "Tiada saluran ditemui."
+                                    text = when {
+                                        showFavorites && favoriteChannels.isEmpty() ->
+                                            "Tiada saluran kegemaran lagi.\nTekan butang + Add to pada mana-mana saluran untuk simpan."
+                                        activeFolderId != null && activeChannelList.isEmpty() ->
+                                            "Folder ini belum mempunyai saluran.\nTekan butang + Add to pada mana-mana saluran untuk masukkan ke folder ini."
+                                        else ->
+                                            "Tiada saluran ditemui."
                                     },
                                     color = Color(0xFF8B9BB3),
                                     fontSize = 11.sp,
@@ -3537,11 +3668,15 @@ fun MyLiveTV() {
                     ) { _, channel ->
                         val selected = currentChannel?.name == channel.name
                         val isFav = favoriteChannels.any { isSameChannel(it, channel) }
+                        val savedInFolderCount = folders.count { f ->
+                            folderChannels[f.id].orEmpty().any { isSameChannel(it, channel) }
+                        }
+                        val isAddedAnywhere = isFav || savedInFolderCount > 0
                         val channelError = channelErrors[channelDeleteKey(channel)]
                         var focused by remember(channel.name, channel.url) {
                             mutableStateOf(false)
                         }
-                        var favFocused by remember(channel.name, channel.url) {
+                        var addToFocused by remember(channel.name, channel.url) {
                             mutableStateOf(false)
                         }
                         var delFocused by remember(channel.name, channel.url) {
@@ -3614,37 +3749,48 @@ fun MyLiveTV() {
                                 Spacer(Modifier.width(6.dp))
                             }
 
-                            // Butang Favorite (★ / ☆)
+                            // Butang Add to (Favorite atau Folder)
                             Box(
                                 modifier = Modifier
                                     .background(
                                         color = when {
-                                            favFocused -> FocusChannelBg
+                                            addToFocused -> FocusChannelBg
                                             isFav -> Color(0x33FFC266)
-                                            else -> Color(0x331E2E47)
+                                            savedInFolderCount > 0 -> Color(0x33B794F6)
+                                            else -> Color(0x441E2E47)
                                         },
                                         shape = RoundedCornerShape(8.dp)
                                     )
                                     .border(
                                         width = 1.dp,
                                         color = when {
-                                            favFocused -> FocusChannelBorder
-                                            isFav -> FavoriteGold.copy(alpha = 0.7f)
-                                            else -> Color(0x22FFFFFF)
+                                            addToFocused -> FocusChannelBorder
+                                            isFav -> FavoriteGold.copy(alpha = 0.75f)
+                                            savedInFolderCount > 0 -> FolderPurple.copy(alpha = 0.75f)
+                                            else -> Accent.copy(alpha = 0.45f)
                                         },
                                         shape = RoundedCornerShape(8.dp)
                                     )
-                                    .onFocusChanged { favFocused = it.isFocused }
+                                    .onFocusChanged { addToFocused = it.isFocused }
                                     .focusable()
-                                    .clickable { toggleFavorite(channel) }
-                                    .padding(horizontal = 7.dp, vertical = 5.dp),
+                                    .clickable {
+                                        showQuickFolderField = false
+                                        quickFolderInput = ""
+                                        channelToAddTo = channel
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = if (isFav) "★" else "☆",
-                                    color = if (isFav) FavoriteGold else Color(0xFF8B9BB3),
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold
+                                    text = if (isAddedAnywhere) "✓ Add to" else "+ Add to",
+                                    color = when {
+                                        isFav -> FavoriteGold
+                                        savedInFolderCount > 0 -> FolderPurple
+                                        else -> Accent
+                                    },
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
                                 )
                             }
 
@@ -3710,6 +3856,7 @@ fun MyLiveTV() {
                             .clickable {
                                 showFavorites = true
                                 saveShowFavorites(context, true)
+                                activeFolderId = null
                                 showPlaylistMenu = false
                                 saveShowPlaylistMenu(context, false)
                                 selectedCategory = "Semua"
@@ -3744,10 +3891,10 @@ fun MyLiveTV() {
                         }
                     }
 
-                    // Senarai Folder & Playlist di dalamnya
+                    // Senarai Folder & Saluran/Playlist di dalamnya
                     if (folders.isNotEmpty()) {
                         Text(
-                            "FOLDER PLAYLIST (${folders.size})",
+                            "FOLDER (${folders.size})",
                             color = FolderPurple,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.ExtraBold,
@@ -3756,6 +3903,7 @@ fun MyLiveTV() {
 
                         folders.forEach { folder ->
                             val folderPlaylists = playlists.filter { it.folderId == folder.id }
+                            val savedChCount = folderChannels[folder.id]?.size ?: 0
                             val isExpanded = folder.id in expandedFolderIds
 
                             Row(
@@ -3789,11 +3937,25 @@ fun MyLiveTV() {
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        "${folderPlaylists.size} playlist • Ketik untuk ${if (isExpanded) "tutup" else "buka"}",
+                                        "$savedChCount saluran • ${folderPlaylists.size} playlist",
                                         color = FolderPurple,
                                         fontSize = 9.sp
                                     )
                                 }
+
+                                // Export Saluran dalam Folder (.m3u)
+                                Box(
+                                    modifier = Modifier
+                                        .background(Color(0x33B794F6), RoundedCornerShape(6.dp))
+                                        .border(1.dp, FolderPurple.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                                        .focusable()
+                                        .clickable { exportFolderChannels(folder) }
+                                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                                ) {
+                                    Text("⇩", color = FolderPurple, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+
+                                Spacer(Modifier.width(6.dp))
 
                                 // Edit Nama Folder
                                 Box(
@@ -3827,14 +3989,28 @@ fun MyLiveTV() {
                             }
 
                             if (isExpanded) {
-                                if (folderPlaylists.isEmpty()) {
+                                // Butang cepat buka senarai saluran yang disimpan dalam folder ini
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 12.dp)
+                                        .background(Color(0xFF281F4D), RoundedCornerShape(10.dp))
+                                        .border(1.dp, FolderPurple.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                                        .clickable { openFolderChannels(folder) }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
                                     Text(
-                                        "   Tiada playlist dalam folder ini. Tekan ✎ pada mana-mana playlist untuk pindahkan ke sini.",
-                                        color = Color(0xFF8B9BB3),
-                                        fontSize = 9.sp,
-                                        modifier = Modifier.padding(start = 12.dp, bottom = 2.dp)
+                                        "📺 Buka Saluran Folder ($savedChCount)",
+                                        color = FolderPurple,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
                                     )
-                                } else {
+                                    Text("→", color = FolderPurple, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+
+                                if (folderPlaylists.isNotEmpty()) {
                                     folderPlaylists.forEach { source ->
                                         PlaylistManageCard(source = source, insideFolder = true)
                                     }
@@ -3943,7 +4119,8 @@ fun MyLiveTV() {
             }
 
             BackHandler(
-                enabled = showCreateFolderDialog || editingFolder != null ||
+                enabled = channelToAddTo != null ||
+                    showCreateFolderDialog || editingFolder != null ||
                     showExportDialog || channelToDelete != null ||
                     showAddDialog || editingPlaylist != null ||
                     showSubtitleDialog || webFullscreen || isFullscreen ||
@@ -3951,6 +4128,7 @@ fun MyLiveTV() {
                     (webPageUrl.isNotBlank() && webViewRef?.canGoBack() == true)
             ) {
                 when {
+                    channelToAddTo != null -> channelToAddTo = null
                     showCreateFolderDialog -> showCreateFolderDialog = false
                     editingFolder != null -> editingFolder = null
                     showExportDialog -> showExportDialog = false
@@ -4072,7 +4250,7 @@ fun MyLiveTV() {
                         exit = fadeOut() + slideOutHorizontally(targetOffsetX = { -it }),
                         modifier = Modifier
                             .align(Alignment.CenterStart)
-                            .width(330.dp)
+                            .width(335.dp)
                             .fillMaxHeight()
                     ) {
                         ChannelAndPlaylistPanel(
@@ -4105,6 +4283,291 @@ fun MyLiveTV() {
                         .padding(horizontal = 16.dp, vertical = 8.dp)
                 ) {
                     Text(toastMessage, color = Color(0xFF65E6A5), fontSize = 11.sp)
+                }
+            }
+
+            // PANEL ADD TO (TAMBAH SIARAN KE FAVORITE ATAU FOLDER)
+            if (channelToAddTo != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0x66000000))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            channelToAddTo = null
+                        }
+                )
+            }
+
+            AnimatedVisibility(
+                visible = channelToAddTo != null,
+                enter = fadeIn() + scaleIn(initialScale = 0.92f),
+                exit = fadeOut() + scaleOut(targetScale = 0.92f),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .imePadding()
+                    .padding(20.dp)
+            ) {
+                val targetChannel = channelToAddTo
+                if (targetChannel != null) {
+                    val isFav = favoriteChannels.any { isSameChannel(it, targetChannel) }
+
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = 360.dp)
+                            .fillMaxWidth()
+                            .background(
+                                color = Color(0xEB0A1220),
+                                shape = RoundedCornerShape(18.dp)
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = Accent.copy(alpha = 0.7f),
+                                shape = RoundedCornerShape(18.dp)
+                            )
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                ChannelLogo(targetChannel, 30.dp)
+                                Column {
+                                    Text(
+                                        "ADD TO",
+                                        color = Accent,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                    Text(
+                                        targetChannel.name,
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Text(
+                                "✕",
+                                color = Color(0xFF91A4C0),
+                                fontSize = 16.sp,
+                                modifier = Modifier
+                                    .clickable { channelToAddTo = null }
+                                    .padding(horizontal = 4.dp)
+                            )
+                        }
+
+                        // Pilihan 1: Favorite
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    if (isFav) Color(0xFF42310E) else CardBg,
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .border(
+                                    1.dp,
+                                    if (isFav) FavoriteGold else FavoriteGold.copy(alpha = 0.4f),
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .focusable()
+                                .clickable { toggleFavorite(targetChannel) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    if (isFav) "★" else "☆",
+                                    color = FavoriteGold,
+                                    fontSize = 15.sp
+                                )
+                                Text(
+                                    "Favorite",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                text = if (isFav) "✓ DITAMBAH" else "+ TAMBAH",
+                                color = if (isFav) FavoriteGold else Color(0xFF91A4C0),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        HorizontalDivider(color = Color(0x33FFFFFF))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                "PILIH FOLDER (${folders.size})",
+                                color = FolderPurple,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = if (showQuickFolderField) "Batal" else "+ Folder Baru",
+                                color = Accent,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable {
+                                    showQuickFolderField = !showQuickFolderField
+                                    quickFolderInput = ""
+                                }
+                            )
+                        }
+
+                        if (showQuickFolderField) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = quickFolderInput,
+                                    onValueChange = { quickFolderInput = it },
+                                    placeholder = {
+                                        Text("Nama folder baru...", fontSize = 11.sp, color = Color(0xFF5D708A))
+                                    },
+                                    singleLine = true,
+                                    textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 12.sp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedTextColor = Color.White,
+                                        unfocusedTextColor = Color.White,
+                                        focusedBorderColor = FolderPurple,
+                                        unfocusedBorderColor = Color(0x558B9BB3),
+                                        cursorColor = FolderPurple
+                                    ),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .background(Color(0xFF4A3285), RoundedCornerShape(10.dp))
+                                        .border(1.dp, FolderPurple, RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            val cleanName = quickFolderInput.trim()
+                                            if (cleanName.isNotBlank() &&
+                                                folders.none { it.name.equals(cleanName, ignoreCase = true) }
+                                            ) {
+                                                val created = PlaylistFolder(
+                                                    id = "folder_${System.currentTimeMillis()}",
+                                                    name = cleanName
+                                                )
+                                                folders = folders + created
+                                                saveFolders(context, folders)
+                                                toggleChannelInFolder(created, targetChannel)
+                                                quickFolderInput = ""
+                                                showQuickFolderField = false
+                                            }
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 14.dp)
+                                ) {
+                                    Text("✓", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+
+                        if (folders.isEmpty()) {
+                            Text(
+                                "Tiada folder dicipta lagi. Tekan \"+ Folder Baru\" di atas untuk mencipta folder.",
+                                color = Color(0xFF8B9BB3),
+                                fontSize = 10.sp
+                            )
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .heightIn(max = 210.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                folders.forEach { folder ->
+                                    val savedList = folderChannels[folder.id].orEmpty()
+                                    val isInFolder = savedList.any { isSameChannel(it, targetChannel) }
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(
+                                                if (isInFolder) Color(0xFF2B1E4A) else CardBg,
+                                                RoundedCornerShape(10.dp)
+                                            )
+                                            .border(
+                                                1.dp,
+                                                if (isInFolder) FolderPurple else Color(0x33FFFFFF),
+                                                RoundedCornerShape(10.dp)
+                                            )
+                                            .focusable()
+                                            .clickable { toggleChannelInFolder(folder, targetChannel) }
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text(
+                                                if (isInFolder) "📂" else "📁",
+                                                fontSize = 13.sp
+                                            )
+                                            Column {
+                                                Text(
+                                                    folder.name,
+                                                    color = Color.White,
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    "${savedList.size} saluran",
+                                                    color = Color(0xFF91A4C0),
+                                                    fontSize = 9.sp
+                                                )
+                                            }
+                                        }
+
+                                        Text(
+                                            text = if (isInFolder) "✓ DALAM FOLDER" else "+ TAMBAH",
+                                            color = if (isInFolder) FolderPurple else Color(0xFF91A4C0),
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = Color(0x33FFFFFF))
+
+                        AnimatedCcButton(
+                            text = "✓ SELESAI",
+                            accentColor = Color(0xFF65E6A5)
+                        ) {
+                            channelToAddTo = null
+                        }
+                    }
                 }
             }
 
@@ -4154,7 +4617,7 @@ fun MyLiveTV() {
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            "📁 BUAT FOLDER PLAYLIST",
+                            "📁 BUAT FOLDER BARU",
                             color = FolderPurple,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.ExtraBold
@@ -4349,7 +4812,7 @@ fun MyLiveTV() {
                 }
             }
 
-            // PANEL PILIHAN EXPORT PLAYLIST / FAVORITE (.M3U)
+            // PANEL PILIHAN EXPORT PLAYLIST / FAVORITE / FOLDER (.M3U)
             if (showExportDialog) {
                 Box(
                     modifier = Modifier
@@ -4422,11 +4885,23 @@ fun MyLiveTV() {
                         exportFavoritePlaylist()
                     }
 
+                    if (folders.isNotEmpty()) {
+                        folders.forEach { folder ->
+                            val count = folderChannels[folder.id]?.size ?: 0
+                            AnimatedCcButton(
+                                text = "📁 EXPORT FOLDER: ${folder.name} ($count saluran)",
+                                accentColor = FolderPurple
+                            ) {
+                                exportFolderChannels(folder)
+                            }
+                        }
+                    }
+
                     HorizontalDivider(color = Color(0x33FFFFFF))
 
                     Column(
                         modifier = Modifier
-                            .heightIn(max = 220.dp)
+                            .heightIn(max = 200.dp)
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -4475,7 +4950,11 @@ fun MyLiveTV() {
                     .padding(20.dp)
             ) {
                 val targetName = channelToDelete?.name ?: ""
-                val listLabel = if (showFavorites) "Favorite" else activePlaylist.name
+                val listLabel = when {
+                    showFavorites -> "Favorite"
+                    activeFolderId != null -> folders.firstOrNull { it.id == activeFolderId }?.name ?: "Folder"
+                    else -> activePlaylist.name
+                }
 
                 Column(
                     modifier = Modifier
