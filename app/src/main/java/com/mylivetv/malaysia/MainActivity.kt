@@ -57,7 +57,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -65,6 +68,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -75,6 +79,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -1791,7 +1796,7 @@ fun MyLiveTV() {
     var subtitleUrl by remember { mutableStateOf("") }
     var subtitleMessage by remember { mutableStateOf("") }
 
-    // STATE NAVIGASI ADAPTIF & CARIAN
+    // STATE NAVIGASI ADAPTIF & CARIAN TERUS
     var showPlaylistMenu by remember {
         mutableStateOf(readShowPlaylistMenu(context))
     }
@@ -1800,7 +1805,6 @@ fun MyLiveTV() {
     }
     var showDrawer by remember { mutableStateOf(true) }
     var showOverlayControls by remember { mutableStateOf(true) }
-    var showSearch by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
 
     // STATE TAMBAH, EDIT, EXPORT PLAYLIST & PENGESAHAN PADAM SALURAN
@@ -2351,7 +2355,6 @@ fun MyLiveTV() {
         selectedCategory = "Semua"
         saveLastCategory(context, "Semua")
         searchQuery = ""
-        showSearch = false
 
         refreshPlaylist(source, restoreLastChannel = false)
     }
@@ -2750,108 +2753,271 @@ fun MyLiveTV() {
         isOverlayDrawer: Boolean,
         modifier: Modifier
     ) {
+        var tvFocused by remember { mutableStateOf(false) }
+        var offFocused by remember { mutableStateOf(false) }
+        var refreshFocused by remember { mutableStateOf(false) }
+        var searchFocused by remember { mutableStateOf(false) }
+        var settingFocused by remember { mutableStateOf(false) }
+        var closeDrawerFocused by remember { mutableStateOf(false) }
+
         Column(modifier = modifier) {
-            // Bar Ikon Minimalis + Search + Auto-Skip Toggle
+            // SUSUNAN BAR: [✕ Drawer] -> TV -> OFF (Detail) -> REFRESH -> SEARCH (Ruang Taip) -> SETTING (Kanan Sekali)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                OverlayIconButton(
-                    label = "📺 TV",
-                    active = !showPlaylistMenu
-                ) {
-                    showPlaylistMenu = false
-                    saveShowPlaylistMenu(context, false)
-                }
-
-                OverlayIconButton(
-                    label = "☷ URUS",
-                    active = showPlaylistMenu
-                ) {
-                    showPlaylistMenu = true
-                    showSearch = false
-                    saveShowPlaylistMenu(context, true)
-                }
-
-                if (!showPlaylistMenu) {
-                    OverlayIconButton(
-                        label = "🔍",
-                        active = showSearch
-                    ) {
-                        showSearch = !showSearch
-                        if (!showSearch) searchQuery = ""
-                    }
-                }
-
-                // Togol Auto-Langkau Saluran Error
-                OverlayIconButton(
-                    label = if (autoSkipError) "⏭ SKIP" else "⏭ OFF",
-                    active = autoSkipError
-                ) {
-                    val nextState = !autoSkipError
-                    autoSkipError = nextState
-                    saveAutoSkipError(context, nextState)
-                    consecutiveSkipCount = 0
-                    toastMessage = if (nextState) {
-                        "⏭ Auto-langkau saluran error: AKTIF"
-                    } else {
-                        "Auto-langkau saluran error: DIMATIKAN"
-                    }
-                }
-
-                OverlayIconButton(label = "↻") {
-                    refreshPlaylist()
-                }
-
-                Spacer(Modifier.weight(1f))
-
                 if (isOverlayDrawer) {
-                    OverlayIconButton(label = "✕") {
-                        showDrawer = false
+                    Box(
+                        modifier = Modifier
+                            .height(34.dp)
+                            .background(
+                                color = if (closeDrawerFocused) FocusChannelBg else Color(0x990A1220),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = if (closeDrawerFocused) Accent else Color(0x44FFFFFF),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .onFocusChanged { closeDrawerFocused = it.isFocused }
+                            .focusable()
+                            .clickable { showDrawer = false }
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "✕",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
+                }
+
+                // 1. BUTANG TV
+                Box(
+                    modifier = Modifier
+                        .height(34.dp)
+                        .background(
+                            color = when {
+                                tvFocused -> FocusChannelBg
+                                !showPlaylistMenu -> SelectedChannelBg
+                                else -> Color(0x990A1220)
+                            },
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = if (tvFocused || !showPlaylistMenu) Accent else Color(0x44FFFFFF),
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .onFocusChanged { tvFocused = it.isFocused }
+                        .focusable()
+                        .clickable {
+                            showPlaylistMenu = false
+                            saveShowPlaylistMenu(context, false)
+                        }
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "📺 TV",
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+
+                // 2. BUTANG OFF DENGAN PERINCIAN (AUTO-SKIP SALURAN RALAT)
+                Box(
+                    modifier = Modifier
+                        .height(34.dp)
+                        .background(
+                            color = when {
+                                offFocused -> FocusChannelBg
+                                autoSkipError -> Color(0xFF0E4D3E)
+                                else -> Color(0x663B1219)
+                            },
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = when {
+                                offFocused -> FocusChannelBorder
+                                autoSkipError -> Color(0xFF65E6A5)
+                                else -> DangerRed.copy(alpha = 0.55f)
+                            },
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .onFocusChanged { offFocused = it.isFocused }
+                        .focusable()
+                        .clickable {
+                            val nextState = !autoSkipError
+                            autoSkipError = nextState
+                            saveAutoSkipError(context, nextState)
+                            consecutiveSkipCount = 0
+                            toastMessage = if (nextState) {
+                                "⏭ Auto-langkau saluran ralat: AKTIF"
+                            } else {
+                                "Auto-langkau saluran ralat: OFF (Kekal)"
+                            }
+                        }
+                        .padding(horizontal = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = if (autoSkipError) "⏭ SKIP: ON" else "⏭ SKIP: OFF",
+                            color = if (autoSkipError) Color(0xFF65E6A5) else DangerRed,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            lineHeight = 9.sp,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = if (autoSkipError) "Langkau ralat" else "Kekal di ralat",
+                            color = Color(0xFFD0DCEB),
+                            fontSize = 7.sp,
+                            lineHeight = 8.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                // 3. BUTANG REFRESH
+                Box(
+                    modifier = Modifier
+                        .height(34.dp)
+                        .background(
+                            color = if (refreshFocused) FocusChannelBg else Color(0x990A1220),
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = if (refreshFocused) Accent else Color(0x44FFFFFF),
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .onFocusChanged { refreshFocused = it.isFocused }
+                        .focusable()
+                        .clickable { refreshPlaylist() }
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "↻",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                // 4. BUTANG SEARCH TERUS DENGAN RUANG TAIP
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(34.dp)
+                        .background(Color(0xCC0A1220), RoundedCornerShape(10.dp))
+                        .border(
+                            width = 1.dp,
+                            color = if (searchFocused || searchQuery.isNotBlank()) Accent else Color(0x44FFFFFF),
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .padding(horizontal = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "🔍",
+                        fontSize = 10.sp,
+                        modifier = Modifier.padding(end = 4.dp)
+                    )
+
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = "Cari...",
+                                color = Color(0xFF8B9BB3),
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = {
+                                searchQuery = it
+                                if (showPlaylistMenu && it.isNotBlank()) {
+                                    showPlaylistMenu = false
+                                    saveShowPlaylistMenu(context, false)
+                                }
+                            },
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                color = Color.White,
+                                fontSize = 11.sp
+                            ),
+                            cursorBrush = SolidColor(Accent),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { searchFocused = it.isFocused }
+                        )
+                    }
+
+                    if (searchQuery.isNotBlank()) {
+                        Text(
+                            text = "✕",
+                            color = Color(0xFF91A4C0),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clickable { searchQuery = "" }
+                                .padding(start = 4.dp)
+                        )
+                    }
+                }
+
+                // 5. LOGO SETTING (MENGGANTIKAN URUS) DI TEPI SEBELAH KANAN SEKALI
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .background(
+                            color = when {
+                                settingFocused -> FocusChannelBg
+                                showPlaylistMenu -> SelectedChannelBg
+                                else -> Color(0x990A1220)
+                            },
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = if (settingFocused || showPlaylistMenu) Accent else Color(0x44FFFFFF),
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .onFocusChanged { settingFocused = it.isFocused }
+                        .focusable()
+                        .clickable {
+                            val nextMenu = !showPlaylistMenu
+                            showPlaylistMenu = nextMenu
+                            saveShowPlaylistMenu(context, nextMenu)
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "Urus Playlist & Tetapan",
+                        tint = if (showPlaylistMenu || settingFocused) Accent else Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
             }
 
             if (!showPlaylistMenu) {
-                // Kotak Carian (muncul bila tekan 🔍)
-                AnimatedVisibility(visible = showSearch) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = {
-                            Text(
-                                "Cari nama saluran...",
-                                color = Color(0xFF8B9BB3),
-                                fontSize = 11.sp
-                            )
-                        },
-                        trailingIcon = {
-                            if (searchQuery.isNotBlank()) {
-                                Text(
-                                    "✕",
-                                    color = Color(0xFF91A4C0),
-                                    fontSize = 14.sp,
-                                    modifier = Modifier
-                                        .clickable { searchQuery = "" }
-                                        .padding(6.dp)
-                                )
-                            }
-                        },
-                        singleLine = true,
-                        textStyle = LocalTextStyle.current.copy(
-                            color = Color.White,
-                            fontSize = 12.sp
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 4.dp)
-                    )
-                }
-
                 // Baris Tab Favorite + Senarai Playlist Mendatar
                 LazyRow(
                     modifier = Modifier
@@ -3532,7 +3698,7 @@ fun MyLiveTV() {
                         exit = fadeOut() + slideOutHorizontally(targetOffsetX = { -it }),
                         modifier = Modifier
                             .align(Alignment.CenterStart)
-                            .width(290.dp)
+                            .width(330.dp)
                             .fillMaxHeight()
                     ) {
                         ChannelAndPlaylistPanel(
