@@ -128,6 +128,7 @@ private val DarkBg = Color(0xFF070B16)
 private val CardBg = Color(0xFF151F32)
 private val Accent = Color(0xFF19C8F5)
 private val FavoriteGold = Color(0xFFFFC266)
+private val FolderPurple = Color(0xFFB794F6)
 private val DangerRed = Color(0xFFFF8585)
 private val SelectedChannelBg = Color(0xFF123B55)
 private val SelectedChannelBorder = Color(0xFF19C8F5)
@@ -148,11 +149,17 @@ data class Channel(
     val licenseKey: String = ""
 )
 
+data class PlaylistFolder(
+    val id: String,
+    val name: String
+)
+
 data class PlaylistSource(
     val id: String,
     val name: String,
     val url: String,
-    val isMain: Boolean = false
+    val isMain: Boolean = false,
+    val folderId: String = ""
 )
 
 private data class StreamProbeResult(
@@ -1158,7 +1165,7 @@ private fun channelLogoUrl(name: String): String {
     return "https://drive.google.com/uc?export=download&id=$id"
 }
 
-// SIMPAN & BACA PLAYLIST, FAVORITE, SALURAN DIPADAM + TETAPAN TERAKHIR
+// SIMPAN & BACA FOLDER, PLAYLIST, FAVORITE, SALURAN DIPADAM + TETAPAN TERAKHIR
 private fun isSameChannel(a: Channel, b: Channel): Boolean {
     return a.name.equals(b.name, ignoreCase = true) &&
         a.url == b.url &&
@@ -1186,6 +1193,38 @@ private fun saveDeletedChannel(context: Context, playlistId: String, channel: Ch
 private fun clearDeletedChannelsForPlaylist(context: Context, playlistId: String) {
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         .edit().remove("deleted_channels_$playlistId").apply()
+}
+
+private fun readSavedFolders(context: Context): List<PlaylistFolder> {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val result = mutableListOf<PlaylistFolder>()
+    try {
+        val array = JSONArray(prefs.getString("folders", "[]"))
+        for (i in 0 until array.length()) {
+            val item = array.getJSONObject(i)
+            val id = item.optString("id", "")
+            val name = item.optString("name", "")
+            if (id.isNotBlank() && name.isNotBlank()) {
+                result.add(PlaylistFolder(id = id, name = name))
+            }
+        }
+    } catch (_: Exception) {
+    }
+    return result
+}
+
+private fun saveFolders(context: Context, folders: List<PlaylistFolder>) {
+    val array = JSONArray()
+    folders.forEach {
+        array.put(
+            JSONObject().apply {
+                put("id", it.id)
+                put("name", it.name)
+            }
+        )
+    }
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .edit().putString("folders", array.toString()).apply()
 }
 
 private fun readFavoriteChannels(context: Context): List<Channel> {
@@ -1279,12 +1318,15 @@ private fun readSavedPlaylists(
         PREFS_NAME, Context.MODE_PRIVATE
     )
 
+    val mainFolderId = prefs.getString("main_playlist_folder_id", "") ?: ""
+
     val result = mutableListOf(
         PlaylistSource(
             id = "main",
             name = "Playlist Utama",
             url = PLAYLIST_URL,
-            isMain = true
+            isMain = true,
+            folderId = mainFolderId
         )
     )
 
@@ -1296,7 +1338,8 @@ private fun readSavedPlaylists(
                 PlaylistSource(
                     id = item.getString("id"),
                     name = item.getString("name"),
-                    url = item.getString("url")
+                    url = item.getString("url"),
+                    folderId = item.optString("folderId", "")
                 )
             )
         }
@@ -1311,6 +1354,7 @@ private fun savePlaylists(
     playlists: List<PlaylistSource>
 ) {
     val array = JSONArray()
+    val mainFolderId = playlists.firstOrNull { it.isMain }?.folderId ?: ""
 
     playlists.filterNot { it.isMain }.forEach {
         array.put(
@@ -1318,13 +1362,17 @@ private fun savePlaylists(
                 put("id", it.id)
                 put("name", it.name)
                 put("url", it.url)
+                put("folderId", it.folderId)
             }
         )
     }
 
     context.getSharedPreferences(
         PREFS_NAME, Context.MODE_PRIVATE
-    ).edit().putString("items", array.toString()).apply()
+    ).edit()
+        .putString("main_playlist_folder_id", mainFolderId)
+        .putString("items", array.toString())
+        .apply()
 }
 
 private fun saveActivePlaylistId(context: Context, id: String) {
@@ -1749,6 +1797,12 @@ fun MyLiveTV() {
         onDispose { exoPlayer.release() }
     }
 
+    var folders by remember {
+        mutableStateOf(readSavedFolders(context))
+    }
+    var expandedFolderIds by remember {
+        mutableStateOf(setOf<String>())
+    }
     var playlists by remember {
         mutableStateOf(readSavedPlaylists(context))
     }
@@ -1807,15 +1861,25 @@ fun MyLiveTV() {
     var showOverlayControls by remember { mutableStateOf(true) }
     var searchQuery by remember { mutableStateOf("") }
 
-    // STATE TAMBAH, EDIT, EXPORT PLAYLIST & PENGESAHAN PADAM SALURAN
+    // STATE FOLDER, TAMBAH, EDIT, EXPORT PLAYLIST & PENGESAHAN PADAM SALURAN
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
+    var folderMessage by remember { mutableStateOf("") }
+
+    var editingFolder by remember { mutableStateOf<PlaylistFolder?>(null) }
+    var editFolderName by remember { mutableStateOf("") }
+    var editFolderMessage by remember { mutableStateOf("") }
+
     var showAddDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var newPlaylistUrl by remember { mutableStateOf("") }
+    var newPlaylistFolderId by remember { mutableStateOf("") }
     var playlistMessage by remember { mutableStateOf("") }
 
     var editingPlaylist by remember { mutableStateOf<PlaylistSource?>(null) }
     var editPlaylistName by remember { mutableStateOf("") }
     var editPlaylistUrl by remember { mutableStateOf("") }
+    var editPlaylistFolderId by remember { mutableStateOf("") }
     var editPlaylistMessage by remember { mutableStateOf("") }
     var isLocalEditing by remember { mutableStateOf(false) }
 
@@ -1829,6 +1893,13 @@ fun MyLiveTV() {
     LaunchedEffect(editingPlaylist) {
         if (editingPlaylist != null) {
             isLocalEditing = editingPlaylist!!.url.startsWith("local://")
+        }
+    }
+
+    // Pastikan folder playlist aktif terbuka secara automatik
+    LaunchedEffect(activePlaylist.folderId) {
+        if (activePlaylist.folderId.isNotBlank()) {
+            expandedFolderIds = expandedFolderIds + activePlaylist.folderId
         }
     }
 
@@ -1854,7 +1925,6 @@ fun MyLiveTV() {
             pendingAutoSkipTrigger += 1
         }
 
-        // Semak Content-Type & pratonton respons sebenar pelayan untuk diagnostik
         if (channel != null && channel.url.isNotBlank()) {
             scope.launch {
                 val probe = probeStreamResponse(channel) ?: return@launch
@@ -1921,7 +1991,6 @@ fun MyLiveTV() {
         }
     }
 
-    // Auto-hide toast selepas 3 saat
     LaunchedEffect(toastMessage) {
         if (toastMessage.isNotBlank()) {
             delay(3000)
@@ -1929,7 +1998,6 @@ fun MyLiveTV() {
         }
     }
 
-    // Auto-hide kawalan atas selepas 4 saat dalam mod skrin penuh / landskap
     LaunchedEffect(showOverlayControls, showDrawer, currentChannel) {
         if (showOverlayControls && !showDrawer && currentChannel != null) {
             delay(4000)
@@ -1947,7 +2015,6 @@ fun MyLiveTV() {
             override fun onPlayerError(error: PlaybackException) {
                 val ch = currentChannel
 
-                // Auto-cuba semula sebagai HLS (.m3u8) jika ralat 3003 pada URL tanpa sambungan fail
                 if (error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED &&
                     !hasRetriedHls &&
                     ch != null &&
@@ -1974,7 +2041,6 @@ fun MyLiveTV() {
                             exoPlayer.play()
                             return
                         } catch (_: Exception) {
-                            // Teruskan ke laporan ralat biasa jika masih gagal
                         }
                     }
                 }
@@ -2232,7 +2298,6 @@ fun MyLiveTV() {
         }
     }
 
-    // Senarai saluran aktif (Favorite atau Playlist semasa) + kategori & carian
     val activeChannelList = if (showFavorites) favoriteChannels else channels
 
     val categories = remember(activeChannelList) {
@@ -2255,7 +2320,6 @@ fun MyLiveTV() {
         }
     }
 
-    // AUTO-LANGKAU KE SALURAN SETERUSNYA BILA SALURAN SEMASA ERROR
     LaunchedEffect(pendingAutoSkipTrigger) {
         if (pendingAutoSkipTrigger == 0 || !autoSkipError) return@LaunchedEffect
         val failedChannel = currentChannel ?: return@LaunchedEffect
@@ -2350,6 +2414,9 @@ fun MyLiveTV() {
         saveShowFavorites(context, false)
         activePlaylist = source
         saveActivePlaylistId(context, source.id)
+        if (source.folderId.isNotBlank()) {
+            expandedFolderIds = expandedFolderIds + source.folderId
+        }
         showPlaylistMenu = false
         saveShowPlaylistMenu(context, false)
         selectedCategory = "Semua"
@@ -2357,6 +2424,64 @@ fun MyLiveTV() {
         searchQuery = ""
 
         refreshPlaylist(source, restoreLastChannel = false)
+    }
+
+    // FUNGSI URUS FOLDER (CIPTA, EDIT, PADAM)
+    fun createFolder() {
+        val name = newFolderName.trim()
+        if (name.isBlank()) {
+            folderMessage = "Sila masukkan nama folder."
+            return
+        }
+        if (folders.any { it.name.equals(name, ignoreCase = true) }) {
+            folderMessage = "Nama folder ini sudah wujud."
+            return
+        }
+        val created = PlaylistFolder(
+            id = "folder_${System.currentTimeMillis()}",
+            name = name
+        )
+        folders = folders + created
+        expandedFolderIds = expandedFolderIds + created.id
+        saveFolders(context, folders)
+        newFolderName = ""
+        folderMessage = ""
+        showCreateFolderDialog = false
+        toastMessage = "✓ Folder \"${created.name}\" dicipta."
+    }
+
+    fun saveEditedFolder() {
+        val target = editingFolder ?: return
+        val name = editFolderName.trim()
+        if (name.isBlank()) {
+            editFolderMessage = "Sila masukkan nama folder."
+            return
+        }
+        if (folders.any { it.id != target.id && it.name.equals(name, ignoreCase = true) }) {
+            editFolderMessage = "Nama folder ini sudah digunakan."
+            return
+        }
+        folders = folders.map { if (it.id == target.id) it.copy(name = name) else it }
+        saveFolders(context, folders)
+        editingFolder = null
+        editFolderMessage = ""
+        toastMessage = "✓ Nama folder dikemas kini."
+    }
+
+    fun deleteFolder(folder: PlaylistFolder) {
+        folders = folders.filterNot { it.id == folder.id }
+        saveFolders(context, folders)
+        expandedFolderIds = expandedFolderIds - folder.id
+
+        val updatedPlaylists = playlists.map {
+            if (it.folderId == folder.id) it.copy(folderId = "") else it
+        }
+        playlists = updatedPlaylists
+        savePlaylists(context, updatedPlaylists)
+        if (activePlaylist.folderId == folder.id) {
+            activePlaylist = activePlaylist.copy(folderId = "")
+        }
+        toastMessage = "✓ Folder \"${folder.name}\" dipadam (playlist dialih ke Umum)."
     }
 
     // PEMILIH FAIL M3U TEMPATAN (UPLOAD PLAYLIST)
@@ -2435,44 +2560,56 @@ fun MyLiveTV() {
             return
         }
 
+        val validFolderId = if (folders.any { it.id == newPlaylistFolderId }) newPlaylistFolderId else ""
+
         val item = PlaylistSource(
             id = System.currentTimeMillis().toString(),
             name = name,
-            url = url
+            url = url,
+            folderId = validFolderId
         )
 
         playlists = playlists + item
         savePlaylists(context, playlists)
+        if (validFolderId.isNotBlank()) {
+            expandedFolderIds = expandedFolderIds + validFolderId
+        }
         newPlaylistName = ""
         newPlaylistUrl = ""
+        newPlaylistFolderId = ""
         showAddDialog = false
         toastMessage = "✓ Playlist berjaya disimpan."
     }
 
     fun saveEditedPlaylist() {
         val target = editingPlaylist ?: return
-        val name = editPlaylistName.trim()
+        val name = if (target.isMain) target.name else editPlaylistName.trim()
         val isLocal = target.url.startsWith("local://")
-        val url = if (isLocal) target.url else normalizePlaylistUrl(editPlaylistUrl)
+        val url = if (target.isMain || isLocal) target.url else normalizePlaylistUrl(editPlaylistUrl)
 
         if (name.isBlank() || url.isBlank()) {
             editPlaylistMessage = "Sila isi nama dan URL playlist."
             return
         }
 
-        if (!isLocal && !url.startsWith("http://") && !url.startsWith("https://")) {
+        if (!target.isMain && !isLocal && !url.startsWith("http://") && !url.startsWith("https://")) {
             editPlaylistMessage = "URL mesti bermula dengan http:// atau https://"
             return
         }
 
-        if (!isLocal && playlists.any { it.id != target.id && it.url.equals(url, true) }) {
+        if (!target.isMain && !isLocal && playlists.any { it.id != target.id && it.url.equals(url, true) }) {
             editPlaylistMessage = "URL ini sudah digunakan oleh playlist lain."
             return
         }
 
-        val updated = target.copy(name = name, url = url)
+        val validFolderId = if (folders.any { it.id == editPlaylistFolderId }) editPlaylistFolderId else ""
+        val updated = target.copy(name = name, url = url, folderId = validFolderId)
         playlists = playlists.map { if (it.id == target.id) updated else it }
         savePlaylists(context, playlists)
+
+        if (validFolderId.isNotBlank()) {
+            expandedFolderIds = expandedFolderIds + validFolderId
+        }
 
         editingPlaylist = null
         editPlaylistMessage = ""
@@ -2482,7 +2619,7 @@ fun MyLiveTV() {
             if (target.url != updated.url) {
                 refreshPlaylist(updated, restoreLastChannel = false)
             } else {
-                toastMessage = "✓ Nama playlist dikemas kini."
+                toastMessage = "✓ Tetapan playlist dikemas kini."
             }
         } else {
             toastMessage = "✓ Playlist dikemas kini."
@@ -2581,7 +2718,7 @@ fun MyLiveTV() {
         }
     }
 
-    // Komponen Pemain Video (Sentuhan & D-Pad TV terus memunculkan menu)
+    // Komponen Pemain Video
     @Composable
     fun VideoPlayerSurface(modifier: Modifier) {
         Box(
@@ -2688,7 +2825,6 @@ fun MyLiveTV() {
                         modifier = Modifier.weight(1f, fill = false)
                     )
 
-                    // Butang Copy Kod Ralat
                     Box(
                         modifier = Modifier
                             .background(
@@ -2714,7 +2850,6 @@ fun MyLiveTV() {
                         )
                     }
 
-                    // Butang Tutup Mesej Ralat
                     Box(
                         modifier = Modifier
                             .background(
@@ -2747,7 +2882,107 @@ fun MyLiveTV() {
         }
     }
 
-    // Komponen Senarai Saluran, Playlist, Favorite & Carian
+    // Kad Playlist dalam Menu Setting (Urus Folder & Playlist)
+    @Composable
+    fun PlaylistManageCard(source: PlaylistSource, insideFolder: Boolean = false) {
+        val active = !showFavorites && activePlaylist.id == source.id
+        val isLocal = source.url.startsWith("local://")
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = if (insideFolder) 12.dp else 0.dp)
+                .background(
+                    if (active) SelectedChannelBg else CardBg,
+                    RoundedCornerShape(12.dp)
+                )
+                .border(
+                    1.dp,
+                    if (active) Accent else Color(0x22FFFFFF),
+                    RoundedCornerShape(12.dp)
+                )
+                .clickable { selectPlaylist(source) }
+                .padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    source.name,
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    when {
+                        source.isMain -> "Playlist asal"
+                        isLocal -> "Fail M3U dimuat naik"
+                        source.url.contains("drive.google.com") -> "Google Drive M3U"
+                        else -> "URL M3U tambahan"
+                    },
+                    color = Color(0xFF91A4C0),
+                    fontSize = 9.sp
+                )
+            }
+
+            if (active) {
+                Text("✓", color = Color(0xFF65E6A5), fontSize = 14.sp)
+            }
+
+            Spacer(Modifier.width(8.dp))
+
+            // Butang Export Playlist (.m3u)
+            Box(
+                modifier = Modifier
+                    .background(Color(0xFF0E3D36), RoundedCornerShape(6.dp))
+                    .border(1.dp, Color(0x4465E6A5), RoundedCornerShape(6.dp))
+                    .focusable()
+                    .clickable { exportPlaylistSource(source) }
+                    .padding(horizontal = 7.dp, vertical = 4.dp)
+            ) {
+                Text("⇩", color = Color(0xFF65E6A5), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+
+            Spacer(Modifier.width(6.dp))
+
+            // Butang Edit / Pindah Folder Playlist
+            Box(
+                modifier = Modifier
+                    .background(Color(0xFF1E2E47), RoundedCornerShape(6.dp))
+                    .border(1.dp, Color(0x4419C8F5), RoundedCornerShape(6.dp))
+                    .focusable()
+                    .clickable {
+                        editPlaylistName = source.name
+                        editPlaylistUrl = if (isLocal || source.isMain) "" else source.url
+                        editPlaylistFolderId = source.folderId
+                        editPlaylistMessage = ""
+                        editingPlaylist = source
+                    }
+                    .padding(horizontal = 7.dp, vertical = 4.dp)
+            ) {
+                Text("✎", color = Accent, fontSize = 12.sp)
+            }
+
+            if (!source.isMain) {
+                Spacer(Modifier.width(6.dp))
+
+                // Butang Padam Playlist
+                Box(
+                    modifier = Modifier
+                        .background(Color(0xFF331820), RoundedCornerShape(6.dp))
+                        .border(1.dp, Color(0x44FF8585), RoundedCornerShape(6.dp))
+                        .focusable()
+                        .clickable { deletePlaylist(source) }
+                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                ) {
+                    Text("✕", color = DangerRed, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+
+    // Komponen Senarai Saluran, Folder, Playlist, Favorite & Carian
     @Composable
     fun ChannelAndPlaylistPanel(
         isOverlayDrawer: Boolean,
@@ -2760,8 +2995,13 @@ fun MyLiveTV() {
         var settingFocused by remember { mutableStateOf(false) }
         var closeDrawerFocused by remember { mutableStateOf(false) }
 
+        val validFolderIds = remember(folders) { folders.map { it.id }.toSet() }
+        val ungroupedPlaylists = remember(playlists, validFolderIds) {
+            playlists.filter { it.folderId.isBlank() || it.folderId !in validFolderIds }
+        }
+
         Column(modifier = modifier) {
-            // SUSUNAN BAR: [✕ Drawer] -> TV -> OFF (Detail) -> REFRESH -> SEARCH (Ruang Taip) -> SETTING (Kanan Sekali)
+            // BAR NAVIGASI: [✕ Drawer] -> TV -> SKIP: OFF/ON -> REFRESH -> SEARCH (Ruang Taip) -> SETTING (Hujung Kanan)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2982,7 +3222,7 @@ fun MyLiveTV() {
                     }
                 }
 
-                // 5. LOGO SETTING (MENGGANTIKAN URUS) DI TEPI SEBELAH KANAN SEKALI
+                // 5. LOGO SETTING DI TEPI SEBELAH KANAN SEKALI
                 Box(
                     modifier = Modifier
                         .size(34.dp)
@@ -3010,7 +3250,7 @@ fun MyLiveTV() {
                 ) {
                     Icon(
                         imageVector = Icons.Default.Settings,
-                        contentDescription = "Urus Playlist & Tetapan",
+                        contentDescription = "Urus Folder, Playlist & Tetapan",
                         tint = if (showPlaylistMenu || settingFocused) Accent else Color.White,
                         modifier = Modifier.size(16.dp)
                     )
@@ -3018,7 +3258,7 @@ fun MyLiveTV() {
             }
 
             if (!showPlaylistMenu) {
-                // Baris Tab Favorite + Senarai Playlist Mendatar
+                // Baris Tab Favorite + Folder + Playlist Mendatar
                 LazyRow(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -3026,7 +3266,7 @@ fun MyLiveTV() {
                     contentPadding = PaddingValues(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    // Tab Favorite sebaris dengan Playlist
+                    // Tab Favorite
                     item(key = "favorites_tab") {
                         val active = showFavorites
                         var focused by remember { mutableStateOf(false) }
@@ -3069,8 +3309,106 @@ fun MyLiveTV() {
                         }
                     }
 
-                    // Tab Playlist
-                    items(playlists, key = { it.id }) { source ->
+                    // Tab Folder + Playlist di dalamnya
+                    folders.forEach { folder ->
+                        val folderPlaylists = playlists.filter { it.folderId == folder.id }
+                        val isExpanded = folder.id in expandedFolderIds
+                        val hasActiveChild = !showFavorites && activePlaylist.folderId == folder.id
+
+                        item(key = "folder_tab_${folder.id}") {
+                            var focused by remember(folder.id) { mutableStateOf(false) }
+
+                            Box(
+                                modifier = Modifier
+                                    .background(
+                                        color = when {
+                                            focused -> FocusChannelBg
+                                            hasActiveChild -> Color(0xFF2B1E4A)
+                                            isExpanded -> Color(0xFF1D1A36)
+                                            else -> Color(0xFF111B2E)
+                                        },
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = when {
+                                            focused -> FocusChannelBorder
+                                            hasActiveChild || isExpanded -> FolderPurple
+                                            else -> Color(0x33FFFFFF)
+                                        },
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .onFocusChanged { focused = it.isFocused }
+                                    .focusable()
+                                    .clickable {
+                                        expandedFolderIds = if (isExpanded) {
+                                            expandedFolderIds - folder.id
+                                        } else {
+                                            expandedFolderIds + folder.id
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = "${if (isExpanded) "📂" else "📁"} ${folder.name} (${folderPlaylists.size})",
+                                    color = if (hasActiveChild || isExpanded) FolderPurple else Color(0xFFD0DCEB),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        if (isExpanded) {
+                            items(folderPlaylists, key = { "folder_pl_${it.id}" }) { source ->
+                                val active = !showFavorites && activePlaylist.id == source.id
+                                var focused by remember(source.id) { mutableStateOf(false) }
+
+                                Box(
+                                    modifier = Modifier
+                                        .background(
+                                            color = when {
+                                                focused -> FocusChannelBg
+                                                active -> Color(0xFF0E4D3E)
+                                                else -> Color(0xFF191D33)
+                                            },
+                                            shape = RoundedCornerShape(8.dp)
+                                        )
+                                        .border(
+                                            width = 1.dp,
+                                            color = when {
+                                                focused -> FocusChannelBorder
+                                                active -> Color(0xFF65E6A5)
+                                                else -> FolderPurple.copy(alpha = 0.45f)
+                                            },
+                                            shape = RoundedCornerShape(8.dp)
+                                        )
+                                        .onFocusChanged { focused = it.isFocused }
+                                        .focusable()
+                                        .clickable {
+                                            if (showFavorites) {
+                                                showFavorites = false
+                                                saveShowFavorites(context, false)
+                                                selectedCategory = "Semua"
+                                                saveLastCategory(context, "Semua")
+                                            } else if (!active) {
+                                                selectPlaylist(source)
+                                            }
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        text = "↳ ${source.name}",
+                                        color = if (active) Color(0xFF65E6A5) else Color(0xFFD0DCEB),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Tab Playlist Umum (Luar Folder)
+                    items(ungroupedPlaylists, key = { it.id }) { source ->
                         val active = !showFavorites && activePlaylist.id == source.id
                         var focused by remember(source.id) { mutableStateOf(false) }
 
@@ -3312,7 +3650,7 @@ fun MyLiveTV() {
 
                             Spacer(Modifier.width(5.dp))
 
-                            // Butang Padam Saluran (✕ dengan pengesahan Ya / Tidak)
+                            // Butang Padam Saluran
                             Box(
                                 modifier = Modifier
                                     .background(
@@ -3347,7 +3685,7 @@ fun MyLiveTV() {
                     }
                 }
             } else {
-                // Pengurusan Playlist (Favorite + Tambah URL / Upload Fail / Edit / Export / Padam)
+                // MENU SETTING: PENGURUSAN FOLDER, FAVORITE & PLAYLIST
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -3356,7 +3694,7 @@ fun MyLiveTV() {
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Kad Favorite dengan Butang Export (⇩)
+                    // Kad Favorite
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -3394,7 +3732,6 @@ fun MyLiveTV() {
                             )
                         }
 
-                        // Butang Export Favorite (.m3u)
                         Box(
                             modifier = Modifier
                                 .background(Color(0x33FFC266), RoundedCornerShape(6.dp))
@@ -3407,80 +3744,67 @@ fun MyLiveTV() {
                         }
                     }
 
-                    // Senarai Playlist Tersimpan
-                    playlists.forEach { source ->
-                        val active = !showFavorites && activePlaylist.id == source.id
-                        val isLocal = source.url.startsWith("local://")
+                    // Senarai Folder & Playlist di dalamnya
+                    if (folders.isNotEmpty()) {
+                        Text(
+                            "FOLDER PLAYLIST (${folders.size})",
+                            color = FolderPurple,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
 
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    if (active) SelectedChannelBg else CardBg,
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .border(
-                                    1.dp,
-                                    if (active) Accent else Color(0x22FFFFFF),
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .clickable { selectPlaylist(source) }
-                                .padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    source.name,
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    when {
-                                        source.isMain -> "Playlist asal"
-                                        isLocal -> "Fail M3U dimuat naik"
-                                        source.url.contains("drive.google.com") -> "Google Drive M3U"
-                                        else -> "URL M3U tambahan"
-                                    },
-                                    color = Color(0xFF91A4C0),
-                                    fontSize = 9.sp
-                                )
-                            }
+                        folders.forEach { folder ->
+                            val folderPlaylists = playlists.filter { it.folderId == folder.id }
+                            val isExpanded = folder.id in expandedFolderIds
 
-                            if (active) {
-                                Text("✓", color = Color(0xFF65E6A5), fontSize = 14.sp)
-                            }
-
-                            Spacer(Modifier.width(8.dp))
-
-                            // Butang Export Playlist (.m3u)
-                            Box(
+                            Row(
                                 modifier = Modifier
-                                    .background(Color(0xFF0E3D36), RoundedCornerShape(6.dp))
-                                    .border(1.dp, Color(0x4465E6A5), RoundedCornerShape(6.dp))
-                                    .focusable()
-                                    .clickable { exportPlaylistSource(source) }
-                                    .padding(horizontal = 7.dp, vertical = 4.dp)
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF1B1836), RoundedCornerShape(12.dp))
+                                    .border(1.dp, FolderPurple.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        expandedFolderIds = if (isExpanded) {
+                                            expandedFolderIds - folder.id
+                                        } else {
+                                            expandedFolderIds + folder.id
+                                        }
+                                    }
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("⇩", color = Color(0xFF65E6A5), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
+                                Text(
+                                    text = if (isExpanded) "📂" else "📁",
+                                    fontSize = 15.sp,
+                                    modifier = Modifier.padding(end = 8.dp)
+                                )
 
-                            if (!source.isMain) {
-                                Spacer(Modifier.width(6.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        folder.name,
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        "${folderPlaylists.size} playlist • Ketik untuk ${if (isExpanded) "tutup" else "buka"}",
+                                        color = FolderPurple,
+                                        fontSize = 9.sp
+                                    )
+                                }
 
-                                // Butang Edit Playlist
+                                // Edit Nama Folder
                                 Box(
                                     modifier = Modifier
                                         .background(Color(0xFF1E2E47), RoundedCornerShape(6.dp))
                                         .border(1.dp, Color(0x4419C8F5), RoundedCornerShape(6.dp))
                                         .focusable()
                                         .clickable {
-                                            editPlaylistName = source.name
-                                            editPlaylistUrl = if (isLocal) "" else source.url
-                                            editPlaylistMessage = ""
-                                            editingPlaylist = source
+                                            editFolderName = folder.name
+                                            editFolderMessage = ""
+                                            editingFolder = folder
                                         }
                                         .padding(horizontal = 7.dp, vertical = 4.dp)
                                 ) {
@@ -3489,22 +3813,70 @@ fun MyLiveTV() {
 
                                 Spacer(Modifier.width(6.dp))
 
-                                // Butang Padam Playlist
+                                // Padam Folder
                                 Box(
                                     modifier = Modifier
                                         .background(Color(0xFF331820), RoundedCornerShape(6.dp))
                                         .border(1.dp, Color(0x44FF8585), RoundedCornerShape(6.dp))
                                         .focusable()
-                                        .clickable { deletePlaylist(source) }
+                                        .clickable { deleteFolder(folder) }
                                         .padding(horizontal = 7.dp, vertical = 4.dp)
                                 ) {
                                     Text("✕", color = DangerRed, fontSize = 12.sp)
                                 }
                             }
+
+                            if (isExpanded) {
+                                if (folderPlaylists.isEmpty()) {
+                                    Text(
+                                        "   Tiada playlist dalam folder ini. Tekan ✎ pada mana-mana playlist untuk pindahkan ke sini.",
+                                        color = Color(0xFF8B9BB3),
+                                        fontSize = 9.sp,
+                                        modifier = Modifier.padding(start = 12.dp, bottom = 2.dp)
+                                    )
+                                } else {
+                                    folderPlaylists.forEach { source ->
+                                        PlaylistManageCard(source = source, insideFolder = true)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Senarai Playlist Umum (Tidak dimasukkan dalam folder)
+                    if (ungroupedPlaylists.isNotEmpty()) {
+                        if (folders.isNotEmpty()) {
+                            Text(
+                                "PLAYLIST UMUM (${ungroupedPlaylists.size})",
+                                color = Color(0xFF91A4C0),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
+
+                        ungroupedPlaylists.forEach { source ->
+                            PlaylistManageCard(source = source, insideFolder = false)
                         }
                     }
 
                     Spacer(Modifier.height(4.dp))
+
+                    // Butang Cipta Folder Baharu
+                    Button(
+                        onClick = {
+                            folderMessage = ""
+                            newFolderName = ""
+                            showCreateFolderDialog = true
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF4A3285)
+                        ),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("📁 + BUAT FOLDER BARU", fontSize = 11.sp)
+                    }
 
                     // Butang Tambah URL / Link Google Drive
                     Button(
@@ -3512,6 +3884,7 @@ fun MyLiveTV() {
                             playlistMessage = ""
                             newPlaylistName = ""
                             newPlaylistUrl = ""
+                            newPlaylistFolderId = ""
                             showAddDialog = true
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -3570,13 +3943,16 @@ fun MyLiveTV() {
             }
 
             BackHandler(
-                enabled = showExportDialog || channelToDelete != null ||
+                enabled = showCreateFolderDialog || editingFolder != null ||
+                    showExportDialog || channelToDelete != null ||
                     showAddDialog || editingPlaylist != null ||
                     showSubtitleDialog || webFullscreen || isFullscreen ||
                     (!isPortrait && showDrawer && currentChannel != null) ||
                     (webPageUrl.isNotBlank() && webViewRef?.canGoBack() == true)
             ) {
                 when {
+                    showCreateFolderDialog -> showCreateFolderDialog = false
+                    editingFolder != null -> editingFolder = null
                     showExportDialog -> showExportDialog = false
                     channelToDelete != null -> channelToDelete = null
                     showAddDialog -> showAddDialog = false
@@ -3591,7 +3967,6 @@ fun MyLiveTV() {
             }
 
             if (isPortrait && !isFullscreen) {
-                // MOD PHONE (PORTRAIT) + statusBarsPadding supaya tidak terlindung
                 Column(
                     Modifier
                         .fillMaxSize()
@@ -3632,7 +4007,6 @@ fun MyLiveTV() {
                     )
                 }
             } else {
-                // MOD ANDROID TV / LANDSCAPE / FULLSCREEN
                 Box(Modifier.fillMaxSize()) {
                     VideoPlayerSurface(Modifier.fillMaxSize())
 
@@ -3731,6 +4105,247 @@ fun MyLiveTV() {
                         .padding(horizontal = 16.dp, vertical = 8.dp)
                 ) {
                     Text(toastMessage, color = Color(0xFF65E6A5), fontSize = 11.sp)
+                }
+            }
+
+            // PANEL BUAT FOLDER BARU
+            if (showCreateFolderDialog) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0x66000000))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            showCreateFolderDialog = false
+                        }
+                )
+            }
+
+            AnimatedVisibility(
+                visible = showCreateFolderDialog,
+                enter = fadeIn() + scaleIn(initialScale = 0.92f),
+                exit = fadeOut() + scaleOut(targetScale = 0.92f),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .imePadding()
+                    .padding(20.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 350.dp)
+                        .fillMaxWidth()
+                        .background(
+                            color = Color(0xE60A1220),
+                            shape = RoundedCornerShape(18.dp)
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = FolderPurple.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(18.dp)
+                        )
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            "📁 BUAT FOLDER PLAYLIST",
+                            color = FolderPurple,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            "✕",
+                            color = Color(0xFF91A4C0),
+                            fontSize = 16.sp,
+                            modifier = Modifier
+                                .clickable { showCreateFolderDialog = false }
+                                .padding(horizontal = 4.dp)
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = newFolderName,
+                        onValueChange = { newFolderName = it },
+                        label = { Text("Nama folder", fontSize = 11.sp) },
+                        placeholder = {
+                            Text(
+                                "Contoh: Sukan, Movie, Antarabangsa",
+                                fontSize = 11.sp,
+                                color = Color(0xFF5D708A)
+                            )
+                        },
+                        singleLine = true,
+                        textStyle = LocalTextStyle.current.copy(
+                            color = Color.White,
+                            fontSize = 12.sp
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = FolderPurple,
+                            unfocusedBorderColor = Color(0x558B9BB3),
+                            focusedLabelColor = FolderPurple,
+                            unfocusedLabelColor = Color(0xFF91A4C0),
+                            cursorColor = FolderPurple
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (folderMessage.isNotBlank()) {
+                        Text(
+                            folderMessage,
+                            color = DangerRed,
+                            fontSize = 10.sp
+                        )
+                    }
+
+                    HorizontalDivider(color = Color(0x33FFFFFF))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(Modifier.weight(1f)) {
+                            AnimatedCcButton(
+                                text = "✕ BATAL",
+                                accentColor = DangerRed
+                            ) {
+                                showCreateFolderDialog = false
+                            }
+                        }
+                        Box(Modifier.weight(1f)) {
+                            AnimatedCcButton(
+                                text = "✓ CIPTA",
+                                accentColor = FolderPurple
+                            ) {
+                                createFolder()
+                            }
+                        }
+                    }
+                }
+            }
+
+            // PANEL EDIT NAMA FOLDER
+            if (editingFolder != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0x66000000))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            editingFolder = null
+                        }
+                )
+            }
+
+            AnimatedVisibility(
+                visible = editingFolder != null,
+                enter = fadeIn() + scaleIn(initialScale = 0.92f),
+                exit = fadeOut() + scaleOut(targetScale = 0.92f),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .imePadding()
+                    .padding(20.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 350.dp)
+                        .fillMaxWidth()
+                        .background(
+                            color = Color(0xE60A1220),
+                            shape = RoundedCornerShape(18.dp)
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = FolderPurple.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(18.dp)
+                        )
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            "✎ EDIT NAMA FOLDER",
+                            color = FolderPurple,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            "✕",
+                            color = Color(0xFF91A4C0),
+                            fontSize = 16.sp,
+                            modifier = Modifier
+                                .clickable { editingFolder = null }
+                                .padding(horizontal = 4.dp)
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = editFolderName,
+                        onValueChange = { editFolderName = it },
+                        label = { Text("Nama folder", fontSize = 11.sp) },
+                        singleLine = true,
+                        textStyle = LocalTextStyle.current.copy(
+                            color = Color.White,
+                            fontSize = 12.sp
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = FolderPurple,
+                            unfocusedBorderColor = Color(0x558B9BB3),
+                            focusedLabelColor = FolderPurple,
+                            unfocusedLabelColor = Color(0xFF91A4C0),
+                            cursorColor = FolderPurple
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (editFolderMessage.isNotBlank()) {
+                        Text(
+                            editFolderMessage,
+                            color = DangerRed,
+                            fontSize = 10.sp
+                        )
+                    }
+
+                    HorizontalDivider(color = Color(0x33FFFFFF))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(Modifier.weight(1f)) {
+                            AnimatedCcButton(
+                                text = "✕ BATAL",
+                                accentColor = DangerRed
+                            ) {
+                                editingFolder = null
+                            }
+                        }
+                        Box(Modifier.weight(1f)) {
+                            AnimatedCcButton(
+                                text = "✓ SIMPAN",
+                                accentColor = FolderPurple
+                            ) {
+                                saveEditedFolder()
+                            }
+                        }
+                    }
                 }
             }
 
@@ -3931,7 +4546,7 @@ fun MyLiveTV() {
                 }
             }
 
-            // PANEL TAMBAH PLAYLIST TERAPUNG (GAYA PANEL CC)
+            // PANEL TAMBAH PLAYLIST TERAPUNG (+ PILIH FOLDER)
             if (showAddDialog) {
                 Box(
                     modifier = Modifier
@@ -4057,6 +4672,63 @@ fun MyLiveTV() {
                         modifier = Modifier.fillMaxWidth()
                     )
 
+                    if (folders.isNotEmpty()) {
+                        Text(
+                            "Pilih Folder (Pilihan):",
+                            color = FolderPurple,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            item(key = "add_no_folder") {
+                                val selected = newPlaylistFolderId.isBlank()
+                                Box(
+                                    modifier = Modifier
+                                        .background(
+                                            if (selected) SelectedChannelBg else CardBg,
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .border(
+                                            1.dp,
+                                            if (selected) Accent else Color(0x33FFFFFF),
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable { newPlaylistFolderId = "" }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        "Umum (Tiada Folder)",
+                                        color = if (selected) Accent else Color.White,
+                                        fontSize = 10.sp
+                                    )
+                                }
+                            }
+                            items(folders, key = { "add_f_${it.id}" }) { folder ->
+                                val selected = newPlaylistFolderId == folder.id
+                                Box(
+                                    modifier = Modifier
+                                        .background(
+                                            if (selected) Color(0xFF2B1E4A) else CardBg,
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .border(
+                                            1.dp,
+                                            if (selected) FolderPurple else Color(0x33FFFFFF),
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable { newPlaylistFolderId = folder.id }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        "📁 ${folder.name}",
+                                        color = if (selected) FolderPurple else Color.White,
+                                        fontSize = 10.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     if (playlistMessage.isNotBlank()) {
                         Text(
                             playlistMessage,
@@ -4091,7 +4763,7 @@ fun MyLiveTV() {
                 }
             }
 
-            // PANEL EDIT PLAYLIST TERAPUNG (GAYA PANEL CC)
+            // PANEL EDIT PLAYLIST TERAPUNG (+ PINDAH FOLDER)
             if (editingPlaylist != null) {
                 Box(
                     modifier = Modifier
@@ -4115,6 +4787,8 @@ fun MyLiveTV() {
                     .imePadding()
                     .padding(20.dp)
             ) {
+                val isMainTarget = editingPlaylist?.isMain == true
+
                 Column(
                     modifier = Modifier
                         .widthIn(max = 360.dp)
@@ -4152,38 +4826,15 @@ fun MyLiveTV() {
                         )
                     }
 
-                    OutlinedTextField(
-                        value = editPlaylistName,
-                        onValueChange = { editPlaylistName = it },
-                        label = { Text("Nama playlist", fontSize = 11.sp) },
-                        singleLine = true,
-                        textStyle = LocalTextStyle.current.copy(
-                            color = Color.White,
-                            fontSize = 12.sp
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            focusedBorderColor = Accent,
-                            unfocusedBorderColor = Color(0x558B9BB3),
-                            focusedLabelColor = Accent,
-                            unfocusedLabelColor = Color(0xFF91A4C0),
-                            cursorColor = Accent
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    if (!isLocalEditing) {
+                    if (!isMainTarget) {
                         OutlinedTextField(
-                            value = editPlaylistUrl,
-                            onValueChange = { editPlaylistUrl = it },
-                            label = { Text("URL M3U / Link Google Drive", fontSize = 11.sp) },
-                            minLines = 2,
-                            maxLines = 3,
+                            value = editPlaylistName,
+                            onValueChange = { editPlaylistName = it },
+                            label = { Text("Nama playlist", fontSize = 11.sp) },
+                            singleLine = true,
                             textStyle = LocalTextStyle.current.copy(
                                 color = Color.White,
-                                fontSize = 11.sp
+                                fontSize = 12.sp
                             ),
                             shape = RoundedCornerShape(12.dp),
                             colors = OutlinedTextFieldDefaults.colors(
@@ -4197,11 +4848,105 @@ fun MyLiveTV() {
                             ),
                             modifier = Modifier.fillMaxWidth()
                         )
+
+                        if (!isLocalEditing) {
+                            OutlinedTextField(
+                                value = editPlaylistUrl,
+                                onValueChange = { editPlaylistUrl = it },
+                                label = { Text("URL M3U / Link Google Drive", fontSize = 11.sp) },
+                                minLines = 2,
+                                maxLines = 3,
+                                textStyle = LocalTextStyle.current.copy(
+                                    color = Color.White,
+                                    fontSize = 11.sp
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = Color.White,
+                                    unfocusedTextColor = Color.White,
+                                    focusedBorderColor = Accent,
+                                    unfocusedBorderColor = Color(0x558B9BB3),
+                                    focusedLabelColor = Accent,
+                                    unfocusedLabelColor = Color(0xFF91A4C0),
+                                    cursorColor = Accent
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            Text(
+                                "Sumber: Fail M3U tempatan yang dimuat naik.",
+                                color = Color(0xFF91A4C0),
+                                fontSize = 10.sp
+                            )
+                        }
                     } else {
                         Text(
-                            "Sumber: Fail M3U tempatan yang dimuat naik.",
+                            "Playlist Utama (Sumber asal dikekalkan)",
                             color = Color(0xFF91A4C0),
                             fontSize = 10.sp
+                        )
+                    }
+
+                    if (folders.isNotEmpty()) {
+                        Text(
+                            "Folder Playlist:",
+                            color = FolderPurple,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            item(key = "edit_no_folder") {
+                                val selected = editPlaylistFolderId.isBlank()
+                                Box(
+                                    modifier = Modifier
+                                        .background(
+                                            if (selected) SelectedChannelBg else CardBg,
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .border(
+                                            1.dp,
+                                            if (selected) Accent else Color(0x33FFFFFF),
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable { editPlaylistFolderId = "" }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        "Umum (Tiada Folder)",
+                                        color = if (selected) Accent else Color.White,
+                                        fontSize = 10.sp
+                                    )
+                                }
+                            }
+                            items(folders, key = { "edit_f_${it.id}" }) { folder ->
+                                val selected = editPlaylistFolderId == folder.id
+                                Box(
+                                    modifier = Modifier
+                                        .background(
+                                            if (selected) Color(0xFF2B1E4A) else CardBg,
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .border(
+                                            1.dp,
+                                            if (selected) FolderPurple else Color(0x33FFFFFF),
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable { editPlaylistFolderId = folder.id }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        "📁 ${folder.name}",
+                                        color = if (selected) FolderPurple else Color.White,
+                                        fontSize = 10.sp
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            "Tip: Cipta folder dalam menu Setting untuk menyusun playlist ini.",
+                            color = Color(0xFF8B9BB3),
+                            fontSize = 9.5.sp
                         )
                     }
 
@@ -4239,7 +4984,7 @@ fun MyLiveTV() {
                 }
             }
 
-            // PANEL CC / SUBTITLE TERAPUNG (TRANSPARENT + ANIMASI)
+            // PANEL CC / SUBTITLE TERAPUNG
             if (showSubtitleDialog) {
                 Box(
                     modifier = Modifier
