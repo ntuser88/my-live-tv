@@ -150,6 +150,15 @@ data class PlaylistSource(
     val isMain: Boolean = false
 )
 
+private data class StreamProbeResult(
+    val statusCode: Int,
+    val finalUrl: String,
+    val contentType: String,
+    val bodyPreview: String,
+    val isHtml: Boolean,
+    val isJson: Boolean
+)
+
 private val defaultChannels = listOf(
     Channel("TV1", "Nasional",
         pageUrl = "https://rtmklik.rtm.gov.my/live/tv/tv1"),
@@ -813,7 +822,8 @@ private fun buildChannelRequestHeaders(channel: Channel): Map<String, String> {
 private fun createChannelMediaSource(
     context: Context,
     channel: Channel,
-    subtitleUrl: String = ""
+    subtitleUrl: String = "",
+    forcedMimeType: String? = null
 ): androidx.media3.exoplayer.source.MediaSource {
 
     val selectedUserAgent =
@@ -861,6 +871,9 @@ private fun createChannelMediaSource(
             val streamUrl = channel.url.substringBefore("?")
 
             when {
+                !forcedMimeType.isNullOrBlank() ->
+                    setMimeType(forcedMimeType)
+
                 streamUrl.endsWith(".m3u8", true) ->
                     setMimeType(MimeTypes.APPLICATION_M3U8)
 
@@ -913,6 +926,108 @@ private fun createChannelMediaSource(
     return mediaSourceFactory.createMediaSource(mediaItem)
 }
 
+private fun isMostlyPrintableText(bytes: ByteArray, length: Int): Boolean {
+    if (length <= 0) return false
+    var printable = 0
+    for (i in 0 until length) {
+        val b = bytes[i].toInt() and 0xFF
+        if (b in 32..126 || b == 9 || b == 10 || b == 13 || b >= 128) {
+            printable++
+        }
+    }
+    return printable.toFloat() / length.toFloat() >= 0.85f
+}
+
+private suspend fun probeStreamResponse(channel: Channel): StreamProbeResult? {
+    if (channel.url.isBlank()) return null
+    return withContext(Dispatchers.IO) {
+        var connection: HttpURLConnection? = null
+        try {
+            connection = URL(channel.url).openConnection() as HttpURLConnection
+            connection.instanceFollowRedirects = true
+            connection.connectTimeout = 8000
+            connection.readTimeout = 8000
+            connection.requestMethod = "GET"
+            connection.setRequestProperty(
+                "User-Agent",
+                channel.userAgent.ifBlank { DEFAULT_USER_AGENT }
+            )
+            buildChannelRequestHeaders(channel).forEach { (k, v) ->
+                connection.setRequestProperty(k, v)
+            }
+
+            val code = connection.responseCode
+            val contentType = connection.contentType ?: "Tidak dinyatakan"
+            val finalUrl = connection.url?.toString() ?: channel.url
+
+            val stream = if (code in 200..299) {
+                connection.inputStream
+            } else {
+                connection.errorStream
+            }
+
+            val buffer = ByteArray(512)
+            var totalRead = 0
+            if (stream != null) {
+                stream.use { input ->
+                    while (totalRead < buffer.size) {
+                        val read = input.read(buffer, totalRead, buffer.size - totalRead)
+                        if (read <= 0) break
+                        totalRead += read
+                    }
+                }
+            }
+
+            val isText = isMostlyPrintableText(buffer, totalRead)
+            val rawText = if (isText) {
+                String(buffer, 0, totalRead, Charsets.UTF_8)
+                    .trimStart('\uFEFF')
+                    .replace(Regex("""\s+"""), " ")
+                    .trim()
+            } else {
+                ""
+            }
+
+            val ctLower = contentType.lowercase()
+            val textLower = rawText.lowercase()
+            val isHtml = ctLower.contains("text/html") ||
+                textLower.startsWith("<!doctype") ||
+                textLower.startsWith("<html") ||
+                textLower.startsWith("<head")
+            val isJson = ctLower.contains("application/json") ||
+                (textLower.startsWith("{") && textLower.endsWith("}")) ||
+                (textLower.startsWith("{") &&
+                    (textLower.contains("\"error\"") || textLower.contains("\"message\"")))
+
+            val preview = when {
+                totalRead == 0 -> "[Tiada kandungan / 0 bait]"
+                isText -> rawText.take(240)
+                else -> "[Data binari / strim media (${totalRead} bait pertama)]"
+            }
+
+            StreamProbeResult(
+                statusCode = code,
+                finalUrl = finalUrl,
+                contentType = contentType,
+                bodyPreview = preview,
+                isHtml = isHtml,
+                isJson = isJson
+            )
+        } catch (e: Exception) {
+            StreamProbeResult(
+                statusCode = -1,
+                finalUrl = channel.url,
+                contentType = "Gagal semak (${e.javaClass.simpleName})",
+                bodyPreview = e.message ?: "Tiada butiran",
+                isHtml = false,
+                isJson = false
+            )
+        } finally {
+            connection?.disconnect()
+        }
+    }
+}
+
 private fun extractShortErrorCode(error: PlaybackException): String {
     var cause: Throwable? = error
     while (cause != null) {
@@ -963,7 +1078,9 @@ private fun formatPlaybackError(error: PlaybackException): String {
 private fun buildErrorDiagnosticReport(
     channel: Channel?,
     summaryMessage: String,
-    exception: PlaybackException? = null
+    exception: PlaybackException? = null,
+    retriedHls: Boolean = false,
+    probe: StreamProbeResult? = null
 ): String {
     val sb = StringBuilder()
     sb.appendLine("=== MY LIVE TV DIAGNOSTIC ===")
@@ -976,6 +1093,9 @@ private fun buildErrorDiagnosticReport(
             sb.appendLine("Mesej Teknikal: ${exception.message}")
         }
     }
+    if (retriedHls) {
+        sb.appendLine("Auto-Cuba Semula HLS (.m3u8): Ya (masih gagal)")
+    }
     if (channel != null) {
         if (channel.url.isNotBlank()) sb.appendLine("URL Strim: ${channel.url}")
         if (channel.pageUrl.isNotBlank()) sb.appendLine("URL Web: ${channel.pageUrl}")
@@ -984,6 +1104,17 @@ private fun buildErrorDiagnosticReport(
         sb.appendLine("Referer: ${channel.referrer.ifBlank { "Tiada" }}")
         sb.appendLine("Cookie: ${if (channel.cookie.isNotBlank()) "Ditetapkan (${channel.cookie.length} aksara)" else "Tiada"}")
         sb.appendLine("Authorization: ${if (channel.authorization.isNotBlank()) "Ditetapkan" else "Tiada"}")
+    }
+    if (probe != null) {
+        sb.appendLine("--- Semakan Respons Pelayan ---")
+        if (probe.statusCode > 0) {
+            sb.appendLine("Status HTTP: ${probe.statusCode}")
+        }
+        if (probe.finalUrl != channel?.url) {
+            sb.appendLine("URL Akhir (Redirect): ${probe.finalUrl}")
+        }
+        sb.appendLine("Content-Type: ${probe.contentType}")
+        sb.appendLine("Pratonton Respons: ${probe.bodyPreview}")
     }
     return sb.toString().trim()
 }
@@ -1633,6 +1764,7 @@ fun MyLiveTV() {
     }
 
     var currentChannel by remember { mutableStateOf<Channel?>(null) }
+    var hasRetriedHls by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
     var errorDiagnosticDetail by remember { mutableStateOf("") }
@@ -1701,15 +1833,51 @@ fun MyLiveTV() {
         shortCode: String,
         message: String,
         exception: PlaybackException? = null,
+        retriedHls: Boolean = false,
         allowAutoSkip: Boolean = true
     ) {
         errorMessage = message
-        errorDiagnosticDetail = buildErrorDiagnosticReport(channel, message, exception)
+        errorDiagnosticDetail = buildErrorDiagnosticReport(
+            channel = channel,
+            summaryMessage = message,
+            exception = exception,
+            retriedHls = retriedHls
+        )
         if (channel != null) {
             channelErrors = channelErrors + (channelDeleteKey(channel) to shortCode)
         }
         if (allowAutoSkip && autoSkipError) {
             pendingAutoSkipTrigger += 1
+        }
+
+        // Semak Content-Type & pratonton respons sebenar pelayan untuk diagnostik
+        if (channel != null && channel.url.isNotBlank()) {
+            scope.launch {
+                val probe = probeStreamResponse(channel) ?: return@launch
+                if (currentChannel?.let { isSameChannel(it, channel) } == true &&
+                    errorMessage.isNotBlank()
+                ) {
+                    val refinedMsg = when {
+                        probe.isHtml -> {
+                            val codeLabel = if (probe.statusCode > 0) "HTTP ${probe.statusCode}" else "HTML"
+                            "${channel.name}: Pelayan menghantar halaman HTML ($codeLabel), bukan strim video."
+                        }
+                        probe.isJson -> {
+                            val codeLabel = if (probe.statusCode > 0) "HTTP ${probe.statusCode}" else "JSON"
+                            "${channel.name}: Pelayan menghantar respons JSON ($codeLabel) — pautan luput/disekat."
+                        }
+                        else -> errorMessage
+                    }
+                    errorMessage = refinedMsg
+                    errorDiagnosticDetail = buildErrorDiagnosticReport(
+                        channel = channel,
+                        summaryMessage = refinedMsg,
+                        exception = exception,
+                        retriedHls = retriedHls,
+                        probe = probe
+                    )
+                }
+            }
         }
     }
 
@@ -1774,6 +1942,39 @@ fun MyLiveTV() {
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 val ch = currentChannel
+
+                // Auto-cuba semula sebagai HLS (.m3u8) jika ralat 3003 pada URL tanpa sambungan fail
+                if (error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED &&
+                    !hasRetriedHls &&
+                    ch != null &&
+                    ch.url.isNotBlank() &&
+                    webPageUrl.isBlank()
+                ) {
+                    val cleanUrl = ch.url.substringBefore("?")
+                    val alreadyExplicit = cleanUrl.endsWith(".m3u8", true) ||
+                        cleanUrl.endsWith(".mpd", true)
+
+                    if (!alreadyExplicit) {
+                        hasRetriedHls = true
+                        try {
+                            val hlsSource = createChannelMediaSource(
+                                context = context,
+                                channel = ch,
+                                subtitleUrl = subtitleUrl,
+                                forcedMimeType = MimeTypes.APPLICATION_M3U8
+                            )
+                            exoPlayer.stop()
+                            exoPlayer.clearMediaItems()
+                            exoPlayer.setMediaSource(hlsSource)
+                            exoPlayer.prepare()
+                            exoPlayer.play()
+                            return
+                        } catch (_: Exception) {
+                            // Teruskan ke laporan ralat biasa jika masih gagal
+                        }
+                    }
+                }
+
                 val shortCode = extractShortErrorCode(error)
                 val fullMsg = "${ch?.name ?: "Siaran"}: ${formatPlaybackError(error)}"
                 setPlayerError(
@@ -1781,6 +1982,7 @@ fun MyLiveTV() {
                     shortCode = shortCode,
                     message = fullMsg,
                     exception = error,
+                    retriedHls = hasRetriedHls,
                     allowAutoSkip = true
                 )
             }
@@ -1821,6 +2023,7 @@ fun MyLiveTV() {
         exoPlayer.pause()
         exoPlayer.clearMediaItems()
         currentChannel = null
+        hasRetriedHls = false
         detectedStreamUrl = ""
         subtitleUrl = ""
         newSubtitleUrl = ""
@@ -1946,6 +2149,7 @@ fun MyLiveTV() {
         if (!isFromAutoSkip) {
             consecutiveSkipCount = 0
         }
+        hasRetriedHls = false
         errorMessage = ""
         errorDiagnosticDetail = ""
         detectedStreamUrl = ""
