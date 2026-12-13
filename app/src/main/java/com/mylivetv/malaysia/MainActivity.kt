@@ -583,6 +583,39 @@ private fun applyHeaderPair(
     }
 }
 
+private fun isHlsSegmentOrVariantUri(rawUri: String): Boolean {
+    val uriWithoutPipe = rawUri.substringBefore("|").substringBefore("?").substringBefore("#").trim()
+    if (uriWithoutPipe.isBlank()) return false
+    val lower = uriWithoutPipe.lowercase()
+    return lower.endsWith(".ts") ||
+        lower.endsWith(".m4s") ||
+        lower.endsWith(".m4a") ||
+        lower.endsWith(".m4v") ||
+        lower.endsWith(".aac") ||
+        lower.endsWith(".fmp4") ||
+        lower.endsWith(".cmfv") ||
+        lower.endsWith(".cmfa") ||
+        lower.endsWith(".webvtt") ||
+        lower.endsWith(".vtt") ||
+        lower.endsWith(".m3u8")
+}
+
+private fun isHlsPlaylistContent(content: String): Boolean {
+    val hlsMarkers = listOf(
+        "#EXT-X-STREAM-INF",
+        "#EXT-X-MEDIA-SEQUENCE",
+        "#EXT-X-TARGETDURATION",
+        "#EXT-X-VERSION",
+        "#EXT-X-ENDLIST",
+        "#EXT-X-MAP",
+        "#EXT-X-BYTERANGE"
+    )
+    return content.lineSequence().any { raw ->
+        val trimmed = raw.trim()
+        hlsMarkers.any { marker -> trimmed.startsWith(marker, ignoreCase = true) }
+    }
+}
+
 private fun parseM3U(content: String): List<Channel> {
     val result = mutableListOf<Channel>()
 
@@ -596,11 +629,35 @@ private fun parseM3U(content: String): List<Channel> {
     val customHeaders = mutableMapOf<String, String>()
     var drmType = ""
     var licenseKey = ""
+    var expectHlsVariantUri = false
+
+    fun resetEntryState() {
+        name = ""
+        groupTitle = ""
+        parsedChannelNo = null
+        userAgent = ""
+        referrer = ""
+        cookie = ""
+        authorization = ""
+        customHeaders.clear()
+        drmType = ""
+        licenseKey = ""
+        expectHlsVariantUri = false
+    }
 
     content.lineSequence().forEach { raw ->
         val line = raw.trim()
 
         when {
+            line.isBlank() -> Unit
+
+            line.startsWith("#EXT-X-STREAM-INF", true) -> {
+                resetEntryState()
+                expectHlsVariantUri = true
+            }
+
+            line.startsWith("#EXT-X-", true) -> Unit
+
             line.startsWith("#KODIPROP:", true) -> {
                 val property = line.substringAfter(":").trim()
                 val key = property.substringBefore("=")
@@ -703,9 +760,14 @@ private fun parseM3U(content: String): List<Channel> {
             }
 
             line.startsWith("#EXTINF", true) -> {
-                val rawTitle = cleanChannelName(
-                    line.substringAfterLast(",").trim()
-                )
+                expectHlsVariantUri = false
+                val afterColon = line.substringAfter(":", "")
+                val hasComma = afterColon.contains(",")
+                val rawTitle = if (hasComma) {
+                    cleanChannelName(line.substringAfterLast(",").trim())
+                } else {
+                    ""
+                }
                 name = rawTitle
 
                 val chnoTag = Regex(
@@ -725,9 +787,18 @@ private fun parseM3U(content: String): List<Channel> {
                     .orEmpty()
             }
 
-            (line.startsWith("http://", true) ||
-             line.startsWith("https://", true)) &&
-                name.isNotBlank() -> {
+            expectHlsVariantUri -> {
+                expectHlsVariantUri = false
+            }
+
+            !line.startsWith("#") && name.isNotBlank() -> {
+                val isHttpUri = line.startsWith("http://", true) ||
+                    line.startsWith("https://", true)
+
+                if (!isHttpUri || isHlsSegmentOrVariantUri(line)) {
+                    resetEntryState()
+                    return@forEach
+                }
 
                 val cleanStreamUrl: String
                 if (line.contains("|")) {
@@ -785,21 +856,41 @@ private fun parseM3U(content: String): List<Channel> {
                     )
                 )
 
-                name = ""
-                groupTitle = ""
-                parsedChannelNo = null
-                userAgent = ""
-                referrer = ""
-                cookie = ""
-                authorization = ""
-                customHeaders.clear()
-                drmType = ""
-                licenseKey = ""
+                resetEntryState()
             }
         }
     }
 
     return result
+}
+
+private fun parsePlaylistContentSafely(
+    content: String,
+    sourceHint: String = ""
+): List<Channel> {
+    val cleanContent = content.trimStart('\uFEFF', ' ', '\n', '\r', '\t')
+    if (!cleanContent.startsWith("#EXTM3U", ignoreCase = true)) {
+        throw Exception("Fail M3U tidak sah atau fail Google Drive masih Private.")
+    }
+
+    val channels = parseM3U(cleanContent)
+    val hintLower = sourceHint.lowercase()
+    val looksLikeHlsFile = hintLower.endsWith(".m3u8") ||
+        hintLower.contains(".m3u8?") ||
+        isHlsPlaylistContent(cleanContent)
+
+    if (channels.isEmpty() && looksLikeHlsFile) {
+        throw Exception(
+            "Fail .m3u8 ini ialah manifest strim HLS (bukan senarai saluran). " +
+                "Masukkan pautan .m3u8 sebagai URL saluran di dalam fail .m3u."
+        )
+    }
+
+    if (channels.isEmpty()) {
+        throw Exception("Tiada saluran dijumpai dalam playlist.")
+    }
+
+    return channels
 }
 
 private suspend fun loadPlaylist(context: Context, url: String): List<Channel> {
@@ -810,16 +901,8 @@ private suspend fun loadPlaylist(context: Context, url: String): List<Channel> {
             if (!file.exists()) {
                 throw Exception("Fail playlist tempatan tidak dijumpai.")
             }
-            val content = file.readText()
-                .trimStart('\uFEFF', ' ', '\n', '\r', '\t')
-            if (!content.startsWith("#EXTM3U")) {
-                throw Exception("Fail M3U tempatan tidak sah.")
-            }
-            val channels = parseM3U(content)
-            if (channels.isEmpty()) {
-                throw Exception("Tiada saluran dijumpai dalam fail.")
-            }
-            return@withContext channels
+            val content = file.readText(Charsets.UTF_8)
+            return@withContext parsePlaylistContentSafely(content, fileName)
         }
 
         val finalUrl = normalizePlaylistUrl(url)
@@ -840,19 +923,11 @@ private suspend fun loadPlaylist(context: Context, url: String): List<Channel> {
             }
 
             val content = connection.inputStream
-                .bufferedReader()
+                .bufferedReader(Charsets.UTF_8)
                 .use { it.readText() }
-                .trimStart('\uFEFF', ' ', '\n', '\r', '\t')
 
-            if (!content.startsWith("#EXTM3U")) {
-                throw Exception("Fail M3U tidak sah atau fail Google Drive masih Private.")
-            }
-
-            val channels = parseM3U(content)
-            if (channels.isEmpty()) {
-                throw Exception("Tiada saluran dijumpai dalam playlist.")
-            }
-            channels
+            val resolvedUrl = connection.url?.toString() ?: finalUrl
+            parsePlaylistContentSafely(content, "$finalUrl $resolvedUrl")
         } finally {
             connection.disconnect()
         }
@@ -3097,7 +3172,7 @@ fun MyLiveTV() {
             saveFolderChannels(context, updatedMap)
             toastMessage = "✓ ${target.name} dipadam dari $folderName."
         } else {
-            channels = channels.filterNot { isSameChannel(it, target) }
+            channels = channels.filterNot { channelDeleteKey(it) == targetKey }
             saveDeletedChannel(context, activePlaylist.id, target)
             val updatedBroken = folderChannels[BROKEN_FOLDER_ID].orEmpty()
                 .filterNot { channelDeleteKey(it) == targetKey }
@@ -3428,31 +3503,23 @@ fun MyLiveTV() {
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             try {
+                val rawName = getRawFileNameFromUri(context, uri)
                 val rawContent = withContext(Dispatchers.IO) {
                     context.contentResolver.openInputStream(uri)
-                        ?.bufferedReader()
+                        ?.bufferedReader(Charsets.UTF_8)
                         ?.use { it.readText() }
-                        ?.trimStart('\uFEFF', ' ', '\n', '\r', '\t')
                         .orEmpty()
                 }
 
-                if (!rawContent.startsWith("#EXTM3U")) {
-                    errorMessage = "Fail dipilih bukan format M3U (#EXTM3U) yang sah."
-                    errorDiagnosticDetail = buildErrorDiagnosticReport(null, errorMessage)
-                    return@launch
-                }
-
-                val parsedTest = parseM3U(rawContent)
-                if (parsedTest.isEmpty()) {
-                    errorMessage = "Tiada saluran dijumpai dalam fail M3U tersebut."
-                    errorDiagnosticDetail = buildErrorDiagnosticReport(null, errorMessage)
-                    return@launch
-                }
+                val parsedTest = parsePlaylistContentSafely(
+                    content = rawContent,
+                    sourceHint = "$rawName ${uri.toString()}"
+                )
 
                 val newId = System.currentTimeMillis().toString()
                 val localFileName = "local_$newId.m3u"
                 withContext(Dispatchers.IO) {
-                    File(context.filesDir, localFileName).writeText(rawContent)
+                    File(context.filesDir, localFileName).writeText(rawContent, Charsets.UTF_8)
                 }
 
                 val baseName = getFileNameFromUri(context, uri)
@@ -7232,23 +7299,10 @@ fun MyLiveTV() {
                         )
                     }
 
-                    Text(
-                        "Sokong pautan .m3u terus atau pautan kongsi Google Drive",
-                        color = Color(0xFF91A4C0),
-                        fontSize = 10.sp
-                    )
-
                     OutlinedTextField(
                         value = newPlaylistName,
                         onValueChange = { newPlaylistName = it },
                         label = { Text("Nama playlist", fontSize = 11.sp) },
-                        placeholder = {
-                            Text(
-                                "Contoh: TV Sukan & Movie",
-                                fontSize = 11.sp,
-                                color = Color(0xFF5D708A)
-                            )
-                        },
                         singleLine = true,
                         textStyle = LocalTextStyle.current.copy(
                             color = Color.White,
@@ -7270,13 +7324,8 @@ fun MyLiveTV() {
                     OutlinedTextField(
                         value = newPlaylistUrl,
                         onValueChange = { newPlaylistUrl = it },
-                        label = { Text("URL M3U / Link Google Drive", fontSize = 11.sp) },
-                        placeholder = {
-                            Text(
-                                "https://drive.google.com/file/d/...",
-                                fontSize = 11.sp,
-                                color = Color(0xFF5D708A)
-                            )
+                        label = {
+                            Text("URL M3U atau Google Drive", fontSize = 11.sp)
                         },
                         singleLine = true,
                         textStyle = LocalTextStyle.current.copy(
@@ -7297,61 +7346,62 @@ fun MyLiveTV() {
                     )
 
                     if (folders.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                "MASUKKAN KE FOLDER (PILIHAN)",
-                                color = FolderPurple,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                item {
-                                    val noneSelected = newPlaylistFolderId.isBlank()
-                                    Box(
-                                        modifier = Modifier
-                                            .background(
-                                                if (noneSelected) SelectedChannelBg else CardBg,
-                                                RoundedCornerShape(8.dp)
-                                            )
-                                            .border(
-                                                1.dp,
-                                                if (noneSelected) Accent else Color(0x33FFFFFF),
-                                                RoundedCornerShape(8.dp)
-                                            )
-                                            .clickable { newPlaylistFolderId = "" }
-                                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Text(
-                                            "Tiada Folder",
-                                            color = if (noneSelected) Accent else Color.White,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold
+                        Text(
+                            "MASUKKAN KE FOLDER (PILIHAN)",
+                            color = FolderPurple,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            item {
+                                val selectedNone = newPlaylistFolderId.isBlank()
+                                Box(
+                                    modifier = Modifier
+                                        .background(
+                                            if (selectedNone) SelectedChannelBg else CardBg,
+                                            RoundedCornerShape(8.dp)
                                         )
-                                    }
+                                        .border(
+                                            1.dp,
+                                            if (selectedNone) Accent else Color(0x33FFFFFF),
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable { newPlaylistFolderId = "" }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        "Tiada Folder",
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
-                                items(folders) { f ->
-                                    val isSelected = newPlaylistFolderId == f.id
-                                    Box(
-                                        modifier = Modifier
-                                            .background(
-                                                if (isSelected) Color(0xFF2B1E4A) else CardBg,
-                                                RoundedCornerShape(8.dp)
-                                            )
-                                            .border(
-                                                1.dp,
-                                                if (isSelected) FolderPurple else Color(0x33FFFFFF),
-                                                RoundedCornerShape(8.dp)
-                                            )
-                                            .clickable { newPlaylistFolderId = f.id }
-                                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Text(
-                                            "📁 ${f.name}",
-                                            color = if (isSelected) FolderPurple else Color.White,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold
+                            }
+                            items(folders.filterNot { it.id == BROKEN_FOLDER_ID }, key = { "add_pl_f_${it.id}" }) { folder ->
+                                val selectedThis = newPlaylistFolderId == folder.id
+                                Box(
+                                    modifier = Modifier
+                                        .background(
+                                            if (selectedThis) Color(0xFF2B1E4A) else CardBg,
+                                            RoundedCornerShape(8.dp)
                                         )
-                                    }
+                                        .border(
+                                            1.dp,
+                                            if (selectedThis) FolderPurple else Color(0x33FFFFFF),
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable { newPlaylistFolderId = folder.id }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        "📁 ${folder.name}",
+                                        color = if (selectedThis) FolderPurple else Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                             }
                         }
@@ -7414,7 +7464,7 @@ fun MyLiveTV() {
                     .imePadding()
                     .padding(20.dp)
             ) {
-                val target = editingPlaylist
+                val targetEdit = editingPlaylist
                 Column(
                     modifier = Modifier
                         .widthIn(max = 360.dp)
@@ -7437,7 +7487,7 @@ fun MyLiveTV() {
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            if (target?.isMain == true) "TETAPAN PLAYLIST UTAMA" else "EDIT PLAYLIST",
+                            "✎ EDIT PLAYLIST",
                             color = Accent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.ExtraBold
@@ -7452,42 +7502,39 @@ fun MyLiveTV() {
                         )
                     }
 
-                    if (target?.isMain != true) {
-                        OutlinedTextField(
-                            value = editPlaylistName,
-                            onValueChange = { editPlaylistName = it },
-                            label = { Text("Nama playlist", fontSize = 11.sp) },
-                            singleLine = true,
-                            textStyle = LocalTextStyle.current.copy(
-                                color = Color.White,
-                                fontSize = 12.sp
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White,
-                                focusedBorderColor = Accent,
-                                unfocusedBorderColor = Color(0x558B9BB3),
-                                focusedLabelColor = Accent,
-                                unfocusedLabelColor = Color(0xFF91A4C0),
-                                cursorColor = Accent
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    } else {
-                        Text(
-                            "Playlist Utama",
+                    OutlinedTextField(
+                        value = editPlaylistName,
+                        onValueChange = { editPlaylistName = it },
+                        enabled = targetEdit?.isMain != true,
+                        label = { Text("Nama playlist", fontSize = 11.sp) },
+                        singleLine = true,
+                        textStyle = LocalTextStyle.current.copy(
                             color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                            fontSize = 12.sp
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            disabledTextColor = Color(0xFF8B9BB3),
+                            focusedBorderColor = Accent,
+                            unfocusedBorderColor = Color(0x558B9BB3),
+                            disabledBorderColor = Color(0x338B9BB3),
+                            focusedLabelColor = Accent,
+                            unfocusedLabelColor = Color(0xFF91A4C0),
+                            disabledLabelColor = Color(0xFF8B9BB3),
+                            cursorColor = Accent
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
-                    if (!isLocalEditing && target?.isMain != true) {
+                    if (!isLocalEditing && targetEdit?.isMain != true) {
                         OutlinedTextField(
                             value = editPlaylistUrl,
                             onValueChange = { editPlaylistUrl = it },
-                            label = { Text("URL M3U / Link Google Drive", fontSize = 11.sp) },
+                            label = {
+                                Text("URL M3U atau Google Drive", fontSize = 11.sp)
+                            },
                             singleLine = true,
                             textStyle = LocalTextStyle.current.copy(
                                 color = Color.White,
@@ -7508,61 +7555,62 @@ fun MyLiveTV() {
                     }
 
                     if (folders.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                "FOLDER PLAYLIST",
-                                color = FolderPurple,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                item {
-                                    val noneSelected = editPlaylistFolderId.isBlank()
-                                    Box(
-                                        modifier = Modifier
-                                            .background(
-                                                if (noneSelected) SelectedChannelBg else CardBg,
-                                                RoundedCornerShape(8.dp)
-                                            )
-                                            .border(
-                                                1.dp,
-                                                if (noneSelected) Accent else Color(0x33FFFFFF),
-                                                RoundedCornerShape(8.dp)
-                                            )
-                                            .clickable { editPlaylistFolderId = "" }
-                                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Text(
-                                            "Tiada Folder",
-                                            color = if (noneSelected) Accent else Color.White,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold
+                        Text(
+                            "FOLDER PLAYLIST",
+                            color = FolderPurple,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            item {
+                                val selectedNone = editPlaylistFolderId.isBlank()
+                                Box(
+                                    modifier = Modifier
+                                        .background(
+                                            if (selectedNone) SelectedChannelBg else CardBg,
+                                            RoundedCornerShape(8.dp)
                                         )
-                                    }
+                                        .border(
+                                            1.dp,
+                                            if (selectedNone) Accent else Color(0x33FFFFFF),
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable { editPlaylistFolderId = "" }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        "Tiada Folder",
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
-                                items(folders) { f ->
-                                    val isSelected = editPlaylistFolderId == f.id
-                                    Box(
-                                        modifier = Modifier
-                                            .background(
-                                                if (isSelected) Color(0xFF2B1E4A) else CardBg,
-                                                RoundedCornerShape(8.dp)
-                                            )
-                                            .border(
-                                                1.dp,
-                                                if (isSelected) FolderPurple else Color(0x33FFFFFF),
-                                                RoundedCornerShape(8.dp)
-                                            )
-                                            .clickable { editPlaylistFolderId = f.id }
-                                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Text(
-                                            "📁 ${f.name}",
-                                            color = if (isSelected) FolderPurple else Color.White,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold
+                            }
+                            items(folders.filterNot { it.id == BROKEN_FOLDER_ID }, key = { "edit_pl_f_${it.id}" }) { folder ->
+                                val selectedThis = editPlaylistFolderId == folder.id
+                                Box(
+                                    modifier = Modifier
+                                        .background(
+                                            if (selectedThis) Color(0xFF2B1E4A) else CardBg,
+                                            RoundedCornerShape(8.dp)
                                         )
-                                    }
+                                        .border(
+                                            1.dp,
+                                            if (selectedThis) FolderPurple else Color(0x33FFFFFF),
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable { editPlaylistFolderId = folder.id }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        "📁 ${folder.name}",
+                                        color = if (selectedThis) FolderPurple else Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                             }
                         }
@@ -7647,7 +7695,7 @@ fun MyLiveTV() {
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            "SARI KATA / CAPTIONS",
+                            "SARI KATA / CAPTIONS (CC)",
                             color = Accent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.ExtraBold
@@ -7662,56 +7710,59 @@ fun MyLiveTV() {
                         )
                     }
 
-                    val isAutoSelected = !subtitleDisabled && selectedSubtitleTrackId.isBlank()
                     AnimatedCcButton(
-                        text = if (isAutoSelected) "✓ AUTO (Lalai / Bahasa Strim)" else "AUTO (Lalai / Bahasa Strim)",
-                        accentColor = if (isAutoSelected) Color(0xFF65E6A5) else Accent
-                    ) {
-                        subtitleAuto()
-                    }
+                        text = if (subtitleDisabled) "✓ OFF (Dimatikan)" else "OFF"
+                    ) { subtitleOff() }
+
+                    AnimatedCcButton(
+                        text = if (!subtitleDisabled && selectedSubtitleTrackId.isBlank()) {
+                            "✓ AUTO (Lalai strim)"
+                        } else {
+                            "AUTO (Lalai strim)"
+                        }
+                    ) { subtitleAuto() }
 
                     if (availableSubtitleTracks.isNotEmpty()) {
+                        HorizontalDivider(color = Color(0x33FFFFFF))
                         Text(
-                            "PILIH BAHASA / TRACK SARI KATA (${availableSubtitleTracks.size})",
+                            "JEJAK SARI KATA DALAM STRIM (${availableSubtitleTracks.size})",
                             color = Color(0xFF91A4C0),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold
                         )
-                        Column(
-                            modifier = Modifier
-                                .heightIn(max = 150.dp)
-                                .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            availableSubtitleTracks.forEach { track ->
-                                val isSelected = !subtitleDisabled && selectedSubtitleTrackId == track.id
-                                AnimatedCcButton(
-                                    text = if (isSelected) "✓ ${track.label}" else "💬 ${track.label}",
-                                    accentColor = if (isSelected) Color(0xFF65E6A5) else Accent
-                                ) {
-                                    selectSubtitleTrack(track)
-                                }
+                        availableSubtitleTracks.forEach { trackOption ->
+                            val isSelected = !subtitleDisabled && selectedSubtitleTrackId == trackOption.id
+                            AnimatedCcButton(
+                                text = if (isSelected) "✓ ${trackOption.label}" else trackOption.label,
+                                accentColor = if (isSelected) Color(0xFF65E6A5) else Accent
+                            ) {
+                                selectSubtitleTrack(trackOption)
                             }
                         }
                     }
 
+                    HorizontalDivider(color = Color(0x33FFFFFF))
+
                     AnimatedCcButton(
-                        text = "↑ PILIH FAIL SARI KATA (.SRT / .VTT)",
-                        accentColor = FolderPurple
+                        text = "📁 PILIH FAIL .SRT / .VTT DARI PERANTI",
+                        accentColor = Color(0xFF65E6A5)
                     ) {
-                        subtitleFilePickerLauncher.launch(arrayOf("*/*"))
+                        subtitleFilePickerLauncher.launch(
+                            arrayOf(
+                                "application/x-subrip",
+                                "text/vtt",
+                                "text/plain",
+                                "application/octet-stream",
+                                "*/*"
+                            )
+                        )
                     }
 
                     OutlinedTextField(
                         value = newSubtitleUrl,
                         onValueChange = { newSubtitleUrl = it },
-                        label = { Text("URL .srt atau .vtt", fontSize = 11.sp) },
                         placeholder = {
-                            Text(
-                                "https://.../subtitle.srt",
-                                fontSize = 11.sp,
-                                color = Color(0xFF5D708A)
-                            )
+                            Text("URL .srt / .vtt", fontSize = 11.sp)
                         },
                         singleLine = true,
                         textStyle = LocalTextStyle.current.copy(
@@ -7724,12 +7775,14 @@ fun MyLiveTV() {
                             unfocusedTextColor = Color.White,
                             focusedBorderColor = Accent,
                             unfocusedBorderColor = Color(0x558B9BB3),
-                            focusedLabelColor = Accent,
-                            unfocusedLabelColor = Color(0xFF91A4C0),
                             cursorColor = Accent
                         ),
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    AnimatedCcButton(text = "MUATKAN URL SARI KATA") {
+                        applyExternalSubtitle()
+                    }
 
                     if (subtitleMessage.isNotBlank()) {
                         Text(
@@ -7737,28 +7790,6 @@ fun MyLiveTV() {
                             color = DangerRed,
                             fontSize = 10.sp
                         )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(Modifier.weight(1f)) {
-                            AnimatedCcButton(
-                                text = if (subtitleDisabled) "✓ OFF" else "OFF",
-                                accentColor = DangerRed
-                            ) {
-                                subtitleOff()
-                            }
-                        }
-                        Box(Modifier.weight(1f)) {
-                            AnimatedCcButton(
-                                text = "APPLY URL",
-                                accentColor = Color(0xFF65E6A5)
-                            ) {
-                                applyExternalSubtitle()
-                            }
-                        }
                     }
                 }
             }
