@@ -164,9 +164,63 @@ private fun blockedAdResponse() = WebResourceResponse(
 private fun cleanChannelName(name: String) =
     name.substringBefore(" [").trim()
 
+private fun detectChannelCategory(
+    groupTitle: String,
+    channelName: String
+): String {
+    val source = "$groupTitle $channelName".lowercase()
+
+    return when {
+        listOf(
+            "movie", "movies", "cinema", "film",
+            "hbo", "cinemax", "showtime"
+        ).any { source.contains(it) } -> "Movie"
+
+        listOf(
+            "news", "berita", "breaking news",
+            "bernama", "aljazeera", "cnbc", "cnn", "bbc news"
+        ).any { source.contains(it) } -> "Berita"
+
+        listOf(
+            "sport", "sports", "sukan", "football",
+            "soccer", "bein", "espn"
+        ).any { source.contains(it) } -> "Sukan"
+
+        listOf(
+            "kids", "kid", "children", "kanak",
+            "cartoon", "animasi", "disney junior"
+        ).any { source.contains(it) } -> "Kanak-kanak"
+
+        listOf(
+            "documentary", "documentaries", "dokumentari",
+            "discovery", "history channel", "national geographic"
+        ).any { source.contains(it) } -> "Dokumentari"
+
+        listOf(
+            "music", "muzik", "mtv", "hits"
+        ).any { source.contains(it) } -> "Muzik"
+
+        listOf(
+            "entertainment", "hiburan", "drama",
+            "variety", "reality"
+        ).any { source.contains(it) } -> "Hiburan"
+
+        listOf(
+            "national", "nasional", "local",
+            "malaysia", "general"
+        ).any { source.contains(it) } -> "Nasional"
+
+        groupTitle.isNotBlank() -> groupTitle.trim()
+
+        else -> "Lain-lain"
+    }
+}
+
 private fun parseM3U(content: String): List<Channel> {
     val result = mutableListOf<Channel>()
+
     var name = ""
+    var groupTitle = ""
     var userAgent = ""
     var referrer = ""
 
@@ -190,26 +244,39 @@ private fun parseM3U(content: String): List<Channel> {
                 name = cleanChannelName(
                     line.substringAfterLast(",").trim()
                 )
+
+                groupTitle = Regex(
+                    "group-title\\s*=\\s*\"([^\"]*)\"",
+                    RegexOption.IGNORE_CASE
+                ).find(line)?.groupValues?.getOrNull(1)?.trim()
+                    .orEmpty()
             }
 
             (line.startsWith("http://", true) ||
              line.startsWith("https://", true)) &&
                 name.isNotBlank() -> {
+
                 result.add(
                     Channel(
                         name = name,
-                        category = "Lain-lain",
+                        category = detectChannelCategory(
+                            groupTitle,
+                            name
+                        ),
                         url = line,
                         userAgent = userAgent,
                         referrer = referrer
                     )
                 )
+
                 name = ""
+                groupTitle = ""
                 userAgent = ""
                 referrer = ""
             }
         }
     }
+
     return result
 }
 
@@ -266,6 +333,8 @@ private fun mergeChannels(playlist: List<Channel>): List<Channel> {
 
             if (match != null && match.url.isNotBlank()) {
                 default.copy(
+                    category = if (match.category != "Lain-lain")
+                        match.category else default.category,
                     url = match.url,
                     userAgent = match.userAgent,
                     referrer = match.referrer
@@ -743,14 +812,17 @@ fun MyLiveTV() {
     var detectedStreamUrl by remember { mutableStateOf("") }
 
     var showPlaylistMenu by remember { mutableStateOf(false) }
-
-    // State baharu untuk minimize menu utama
     var menuMinimized by remember { mutableStateOf(false) }
 
     var showAddDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var newPlaylistUrl by remember { mutableStateOf("") }
     var playlistMessage by remember { mutableStateOf("") }
+
+    // Simpan status kategori yang dibuka atau ditutup
+    val expandedCategories = remember {
+        mutableStateMapOf<String, Boolean>()
+    }
 
     DisposableEffect(mainActivity) {
         mainActivity?.onWebFullscreenChanged = { webFullscreen = it }
@@ -809,6 +881,9 @@ fun MyLiveTV() {
                     loadedChannels
                 }
 
+                // Tutup semula kategori apabila playlist bertukar
+                expandedCategories.clear()
+
                 loaded = true
                 closePlayer()
                 exoPlayer.stop()
@@ -832,6 +907,7 @@ fun MyLiveTV() {
         activePlaylist = source
         showPlaylistMenu = false
         loaded = false
+        expandedCategories.clear()
 
         refreshPlaylist(source)
     }
@@ -1144,74 +1220,154 @@ fun MyLiveTV() {
 
                         Spacer(Modifier.height(8.dp))
 
+                        // KUMPULKAN SALURAN MENGIKUT KATEGORI
+                        val groupedChannels = channels
+                            .groupBy {
+                                it.category.ifBlank { "Lain-lain" }
+                            }
+                            .toSortedMap()
+
                         LazyColumn(
                             modifier = Modifier.weight(1f).focusGroup()
                         ) {
-                            itemsIndexed(
-                                channels,
-                                key = { index, channel ->
-                                    "$index-${channel.name}"
-                                }
-                            ) { _, channel ->
-                                val selected =
-                                    currentChannel?.name == channel.name
+                            groupedChannels.forEach { (category, categoryChannels) ->
 
-                                var focused by remember(channel.name) {
-                                    mutableStateOf(false)
-                                }
-
-                                Row(
-                                    Modifier.fillMaxWidth()
-                                        .padding(bottom = 9.dp)
-                                        .background(
-                                            when {
-                                                focused -> FocusChannelBg
-                                                selected -> SelectedChannelBg
-                                                else -> CardBg
-                                            },
-                                            RoundedCornerShape(14.dp)
-                                        )
-                                        .then(
-                                            if (focused || selected) Modifier.border(
-                                                1.5.dp,
-                                                if (focused) FocusChannelBorder
-                                                else SelectedChannelBorder,
-                                                RoundedCornerShape(14.dp)
-                                            ) else Modifier
-                                        )
-                                        .onFocusChanged {
-                                            focused = it.isFocused
-                                        }
-                                        .focusable()
-                                        .clickable { playChannel(channel) }
-                                        .padding(9.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    ChannelLogo(channel, 42.dp)
-
-                                    Spacer(Modifier.width(9.dp))
-
-                                    Column(Modifier.weight(1f)) {
+                                // TAJUK KATEGORI
+                                item(key = "category-$category") {
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .padding(bottom = 7.dp, top = 5.dp)
+                                            .background(
+                                                Color(0xFF1B2B42),
+                                                RoundedCornerShape(10.dp)
+                                            )
+                                            .clickable {
+                                                expandedCategories[category] =
+                                                    !(expandedCategories[category] ?: false)
+                                            }
+                                            .padding(
+                                                horizontal = 12.dp,
+                                                vertical = 11.dp
+                                            ),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
                                         Text(
-                                            channel.name,
+                                            when (category) {
+                                                "Movie" -> "🎬"
+                                                "Berita" -> "📰"
+                                                "Sukan" -> "⚽"
+                                                "Kanak-kanak" -> "🧸"
+                                                "Dokumentari" -> "🌍"
+                                                "Muzik" -> "🎵"
+                                                "Hiburan" -> "📺"
+                                                "Nasional" -> "🇲🇾"
+                                                else -> "📂"
+                                            },
+                                            fontSize = 15.sp
+                                        )
+
+                                        Spacer(Modifier.width(9.dp))
+
+                                        Text(
+                                            category,
                                             color = Color.White,
                                             fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.weight(1f)
+                                        )
+
+                                        Text(
+                                            "${categoryChannels.size}",
+                                            color = Accent,
+                                            fontSize = 10.sp,
                                             fontWeight = FontWeight.Bold
                                         )
 
+                                        Spacer(Modifier.width(8.dp))
+
                                         Text(
-                                            if (channel.url.isNotBlank())
-                                                "● M3U STREAM"
-                                            else "● WEB PLAYER",
-                                            color = if (channel.url.isNotBlank())
-                                                Color(0xFF65E6A5)
-                                            else Color(0xFF91A4C0),
-                                            fontSize = 8.sp
+                                            if (expandedCategories[category] == true)
+                                                "▼" else "▶",
+                                            color = Accent,
+                                            fontSize = 11.sp
                                         )
                                     }
+                                }
 
-                                    if (selected) {
-                                        Text("✓", color = Accent)
+                                // SENARAI SALURAN DALAM KATEGORI
+                                if (expandedCategories[category] == true) {
+                                    categoryChannels.forEachIndexed { index, channel ->
+
+                                        item(
+                                            key = "channel-$category-$index-${channel.name}"
+                                        ) {
+                                            val selected =
+                                                currentChannel?.name == channel.name
+
+                                            var focused by remember(channel.name) {
+                                                mutableStateOf(false)
+                                            }
+
+                                            Row(
+                                                Modifier.fillMaxWidth()
+                                                    .padding(
+                                                        start = 8.dp,
+                                                        bottom = 8.dp
+                                                    )
+                                                    .background(
+                                                        when {
+                                                            focused -> FocusChannelBg
+                                                            selected -> SelectedChannelBg
+                                                            else -> CardBg
+                                                        },
+                                                        RoundedCornerShape(14.dp)
+                                                    )
+                                                    .then(
+                                                        if (focused || selected) Modifier.border(
+                                                            1.5.dp,
+                                                            if (focused) FocusChannelBorder
+                                                            else SelectedChannelBorder,
+                                                            RoundedCornerShape(14.dp)
+                                                        ) else Modifier
+                                                    )
+                                                    .onFocusChanged {
+                                                        focused = it.isFocused
+                                                    }
+                                                    .focusable()
+                                                    .clickable {
+                                                        playChannel(channel)
+                                                    }
+                                                    .padding(9.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                ChannelLogo(channel, 42.dp)
+
+                                                Spacer(Modifier.width(9.dp))
+
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(
+                                                        channel.name,
+                                                        color = Color.White,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+
+                                                    Text(
+                                                        if (channel.url.isNotBlank())
+                                                            "● M3U STREAM"
+                                                        else "● WEB PLAYER",
+                                                        color = if (channel.url.isNotBlank())
+                                                            Color(0xFF65E6A5)
+                                                        else Color(0xFF91A4C0),
+                                                        fontSize = 8.sp
+                                                    )
+                                                }
+
+                                                if (selected) {
+                                                    Text("✓", color = Accent)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
