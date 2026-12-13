@@ -125,6 +125,10 @@ private const val DEFAULT_USER_AGENT =
 
 private const val PREFS_NAME = "my_live_tv_playlists"
 
+private const val TAB_KEY_FAVORITES = "tab_favorites"
+private const val TAB_PREFIX_FOLDER = "tab_folder_"
+private const val TAB_PREFIX_PLAYLIST = "tab_playlist_"
+
 private val DarkBg = Color(0xFF070B16)
 private val CardBg = Color(0xFF151F32)
 private val Accent = Color(0xFF19C8F5)
@@ -1166,7 +1170,54 @@ private fun channelLogoUrl(name: String): String {
     return "https://drive.google.com/uc?export=download&id=$id"
 }
 
-// SIMPAN & BACA FOLDER, SALURAN FOLDER, PLAYLIST, FAVORITE, URUTAN & SALURAN DIPADAM
+// SIMPAN & BACA SUSUNAN HEADER TAB (FAVORITE, FOLDER, PLAYLIST UTAMA, DLL.)
+private fun saveHeaderTabOrder(context: Context, order: List<String>) {
+    val array = JSONArray()
+    order.forEach { array.put(it) }
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .edit().putString("header_tab_order", array.toString()).apply()
+}
+
+private fun readHeaderTabOrder(context: Context): List<String> {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val result = mutableListOf<String>()
+    try {
+        val array = JSONArray(prefs.getString("header_tab_order", "[]"))
+        for (i in 0 until array.length()) {
+            val key = array.optString(i, "")
+            if (key.isNotBlank()) result.add(key)
+        }
+    } catch (_: Exception) {
+    }
+    return result
+}
+
+private fun syncHeaderTabOrder(
+    savedOrder: List<String>,
+    folders: List<PlaylistFolder>,
+    ungroupedPlaylists: List<PlaylistSource>
+): List<String> {
+    val defaultOrder = buildList {
+        add(TAB_KEY_FAVORITES)
+        folders.forEach { add("$TAB_PREFIX_FOLDER${it.id}") }
+        ungroupedPlaylists.forEach { add("$TAB_PREFIX_PLAYLIST${it.id}") }
+    }
+    val validSet = defaultOrder.toSet()
+    val synced = mutableListOf<String>()
+    savedOrder.forEach { key ->
+        if (key in validSet && key !in synced) {
+            synced.add(key)
+        }
+    }
+    defaultOrder.forEach { key ->
+        if (key !in synced) {
+            synced.add(key)
+        }
+    }
+    return synced
+}
+
+// SIMPAN & BACA FOLDER, SALURAN FOLDER, PLAYLIST, FAVORITE & SALURAN DIPADAM
 private fun isSameChannel(a: Channel, b: Channel): Boolean {
     return a.name.equals(b.name, ignoreCase = true) &&
         a.url == b.url &&
@@ -1175,55 +1226,6 @@ private fun isSameChannel(a: Channel, b: Channel): Boolean {
 
 private fun channelDeleteKey(channel: Channel): String {
     return "${channel.name.trim().lowercase()}|${channel.url.trim()}|${channel.pageUrl.trim()}"
-}
-
-private fun savePlaylistChannelOrder(
-    context: Context,
-    playlistId: String,
-    orderedKeys: List<String>
-) {
-    val array = JSONArray()
-    orderedKeys.forEach { array.put(it) }
-    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        .edit().putString("channel_order_$playlistId", array.toString()).apply()
-}
-
-private fun readPlaylistChannelOrder(
-    context: Context,
-    playlistId: String
-): List<String> {
-    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    val result = mutableListOf<String>()
-    try {
-        val array = JSONArray(prefs.getString("channel_order_$playlistId", "[]"))
-        for (i in 0 until array.length()) {
-            val k = array.optString(i, "")
-            if (k.isNotBlank()) result.add(k)
-        }
-    } catch (_: Exception) {
-    }
-    return result
-}
-
-private fun applySavedChannelOrder(
-    context: Context,
-    playlistId: String,
-    list: List<Channel>
-): List<Channel> {
-    val savedKeys = readPlaylistChannelOrder(context, playlistId)
-    if (savedKeys.isEmpty() || list.isEmpty()) return list
-
-    val remaining = list.toMutableList()
-    val ordered = mutableListOf<Channel>()
-
-    for (key in savedKeys) {
-        val matchIdx = remaining.indexOfFirst { channelDeleteKey(it) == key }
-        if (matchIdx >= 0) {
-            ordered.add(remaining.removeAt(matchIdx))
-        }
-    }
-    ordered.addAll(remaining)
-    return ordered
 }
 
 private fun channelListToJsonArray(channels: List<Channel>): JSONArray {
@@ -1303,7 +1305,6 @@ private fun clearDeletedChannelsForPlaylist(context: Context, playlistId: String
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         .edit()
         .remove("deleted_channels_$playlistId")
-        .remove("channel_order_$playlistId")
         .apply()
 }
 
@@ -1714,91 +1715,45 @@ private fun OverlayIconButton(
 }
 
 @Composable
-private fun ReorderDirectionButtons(
-    canMoveLeft: Boolean,
-    canMoveRight: Boolean,
-    accentColor: Color = Accent,
-    compact: Boolean = false,
-    onMoveLeft: () -> Unit,
-    onMoveRight: () -> Unit
+private fun HeaderTabMoveButton(
+    symbol: String,
+    enabled: Boolean,
+    accentColor: Color,
+    onClick: () -> Unit
 ) {
-    var leftFocused by remember { mutableStateOf(false) }
-    var rightFocused by remember { mutableStateOf(false) }
-    val hPad = if (compact) 6.dp else 8.dp
-    val vPad = if (compact) 3.dp else 5.dp
-    val fontSize = if (compact) 9.sp else 11.sp
+    var focused by remember { mutableStateOf(false) }
 
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    Box(
+        modifier = Modifier
+            .background(
+                color = when {
+                    !enabled -> Color(0x220A1220)
+                    focused -> FocusChannelBg
+                    else -> accentColor.copy(alpha = 0.28f)
+                },
+                shape = RoundedCornerShape(5.dp)
+            )
+            .border(
+                width = 1.dp,
+                color = when {
+                    !enabled -> Color(0x22FFFFFF)
+                    focused -> FocusChannelBorder
+                    else -> accentColor
+                },
+                shape = RoundedCornerShape(5.dp)
+            )
+            .onFocusChanged { focused = it.isFocused }
+            .focusable(enabled = enabled)
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 5.dp, vertical = 2.dp),
+        contentAlignment = Alignment.Center
     ) {
-        // Gerak ke Kiri / Atas
-        Box(
-            modifier = Modifier
-                .background(
-                    color = when {
-                        !canMoveLeft -> Color(0x220A1220)
-                        leftFocused -> FocusChannelBg
-                        else -> accentColor.copy(alpha = 0.2f)
-                    },
-                    shape = RoundedCornerShape(7.dp)
-                )
-                .border(
-                    width = 1.dp,
-                    color = when {
-                        !canMoveLeft -> Color(0x22FFFFFF)
-                        leftFocused -> FocusChannelBorder
-                        else -> accentColor.copy(alpha = 0.7f)
-                    },
-                    shape = RoundedCornerShape(7.dp)
-                )
-                .onFocusChanged { leftFocused = it.isFocused }
-                .focusable(enabled = canMoveLeft)
-                .clickable(enabled = canMoveLeft) { onMoveLeft() }
-                .padding(horizontal = hPad, vertical = vPad),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = "◀",
-                color = if (canMoveLeft) Color.White else Color(0x558B9BB3),
-                fontSize = fontSize,
-                fontWeight = FontWeight.ExtraBold
-            )
-        }
-
-        // Gerak ke Kanan / Bawah
-        Box(
-            modifier = Modifier
-                .background(
-                    color = when {
-                        !canMoveRight -> Color(0x220A1220)
-                        rightFocused -> FocusChannelBg
-                        else -> accentColor.copy(alpha = 0.2f)
-                    },
-                    shape = RoundedCornerShape(7.dp)
-                )
-                .border(
-                    width = 1.dp,
-                    color = when {
-                        !canMoveRight -> Color(0x22FFFFFF)
-                        rightFocused -> FocusChannelBorder
-                        else -> accentColor.copy(alpha = 0.7f)
-                    },
-                    shape = RoundedCornerShape(7.dp)
-                )
-                .onFocusChanged { rightFocused = it.isFocused }
-                .focusable(enabled = canMoveRight)
-                .clickable(enabled = canMoveRight) { onMoveRight() }
-                .padding(horizontal = hPad, vertical = vPad),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = "▶",
-                color = if (canMoveRight) Color.White else Color(0x558B9BB3),
-                fontSize = fontSize,
-                fontWeight = FontWeight.ExtraBold
-            )
-        }
+        Text(
+            text = symbol,
+            color = if (enabled) Color.White else Color(0x558B9BB3),
+            fontSize = 9.sp,
+            fontWeight = FontWeight.ExtraBold
+        )
     }
 }
 
@@ -2022,7 +1977,10 @@ fun MyLiveTV() {
         mutableStateOf(readShowFavorites(context))
     }
 
-    // STATE MOD SUSUN SEMULA URUTAN FOLDER & SALURAN (KIRI <-> KANAN)
+    // STATE URUTAN HEADER TAB (FAVORITE, FOLDER, PLAYLIST UTAMA, DLL.)
+    var headerTabOrder by remember {
+        mutableStateOf(readHeaderTabOrder(context))
+    }
     var isReorderMode by remember { mutableStateOf(false) }
 
     var currentChannel by remember { mutableStateOf<Channel?>(null) }
@@ -2098,6 +2056,28 @@ fun MyLiveTV() {
     var pendingExportContent by remember { mutableStateOf("") }
     var pendingExportFileName by remember { mutableStateOf("MyLiveTV_Playlist.m3u") }
 
+    val validFolderIds = remember(folders) { folders.map { it.id }.toSet() }
+    val ungroupedPlaylists = remember(playlists, validFolderIds) {
+        playlists.filter { it.folderId.isBlank() || it.folderId !in validFolderIds }
+    }
+    val syncedHeaderTabs = remember(headerTabOrder, folders, ungroupedPlaylists) {
+        syncHeaderTabOrder(headerTabOrder, folders, ungroupedPlaylists)
+    }
+
+    // FUNGSI ALIH URUTAN HEADER TAB (KIRI <-> KANAN)
+    fun moveHeaderTab(fromIndex: Int, toIndex: Int) {
+        if (fromIndex !in syncedHeaderTabs.indices ||
+            toIndex !in syncedHeaderTabs.indices ||
+            fromIndex == toIndex
+        ) return
+
+        val mutable = syncedHeaderTabs.toMutableList()
+        val moved = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, moved)
+        headerTabOrder = mutable
+        saveHeaderTabOrder(context, mutable)
+    }
+
     LaunchedEffect(editingPlaylist) {
         if (editingPlaylist != null) {
             isLocalEditing = editingPlaylist!!.url.startsWith("local://")
@@ -2108,70 +2088,6 @@ fun MyLiveTV() {
     LaunchedEffect(activePlaylist.folderId) {
         if (activePlaylist.folderId.isNotBlank()) {
             expandedFolderIds = expandedFolderIds + activePlaylist.folderId
-        }
-    }
-
-    // FUNGSI SUSUN SEMULA URUTAN FOLDER (KIRI <-> KANAN)
-    fun moveFolder(fromIndex: Int, toIndex: Int) {
-        if (fromIndex !in folders.indices ||
-            toIndex !in folders.indices ||
-            fromIndex == toIndex
-        ) return
-
-        val mutable = folders.toMutableList()
-        val moved = mutable.removeAt(fromIndex)
-        mutable.add(toIndex, moved)
-        folders = mutable
-        saveFolders(context, mutable)
-    }
-
-    // FUNGSI SUSUN SEMULA URUTAN SALURAN (KIRI/ATAS <-> KANAN/BAWAH)
-    fun moveVisibleChannel(
-        visibleList: List<Channel>,
-        fromVisibleIndex: Int,
-        toVisibleIndex: Int
-    ) {
-        if (fromVisibleIndex !in visibleList.indices ||
-            toVisibleIndex !in visibleList.indices ||
-            fromVisibleIndex == toVisibleIndex
-        ) return
-
-        val movedChannel = visibleList[fromVisibleIndex]
-        val targetChannel = visibleList[toVisibleIndex]
-
-        fun reorderBaseList(baseList: List<Channel>): List<Channel>? {
-            val fromGlobal = baseList.indexOfFirst { isSameChannel(it, movedChannel) }
-            val toGlobal = baseList.indexOfFirst { isSameChannel(it, targetChannel) }
-            if (fromGlobal < 0 || toGlobal < 0 || fromGlobal == toGlobal) return null
-            val mutable = baseList.toMutableList()
-            val item = mutable.removeAt(fromGlobal)
-            mutable.add(toGlobal, item)
-            return mutable
-        }
-
-        val currentFolderId = activeFolderId
-        when {
-            showFavorites -> {
-                val updated = reorderBaseList(favoriteChannels) ?: return
-                favoriteChannels = updated
-                saveFavoriteChannels(context, updated)
-            }
-            currentFolderId != null -> {
-                val currentList = folderChannels[currentFolderId].orEmpty()
-                val updated = reorderBaseList(currentList) ?: return
-                val updatedMap = folderChannels + (currentFolderId to updated)
-                folderChannels = updatedMap
-                saveFolderChannels(context, updatedMap)
-            }
-            else -> {
-                val updated = reorderBaseList(channels) ?: return
-                channels = updated
-                savePlaylistChannelOrder(
-                    context = context,
-                    playlistId = activePlaylist.id,
-                    orderedKeys = updated.map { channelDeleteKey(it) }
-                )
-            }
         }
     }
 
@@ -2416,14 +2332,8 @@ fun MyLiveTV() {
             saveFolderChannels(context, updatedMap)
             toastMessage = "✓ ${target.name} dipadam dari $folderName."
         } else {
-            val updated = channels.filterNot { isSameChannel(it, target) }
-            channels = updated
+            channels = channels.filterNot { isSameChannel(it, target) }
             saveDeletedChannel(context, activePlaylist.id, target)
-            savePlaylistChannelOrder(
-                context = context,
-                playlistId = activePlaylist.id,
-                orderedKeys = updated.map { channelDeleteKey(it) }
-            )
             toastMessage = "✓ ${target.name} dipadam dari ${activePlaylist.name}."
         }
 
@@ -2519,8 +2429,7 @@ fun MyLiveTV() {
                 val deletedKeys = readDeletedChannelKeys(context, source.id)
                 val merged = if (source.isMain) mergeChannels(loaded) else loaded
                 val filtered = merged.filterNot { channelDeleteKey(it) in deletedKeys }
-                val ordered = applySavedChannelOrder(context, source.id, filtered)
-                launchM3UExport(source.name, ordered)
+                launchM3UExport(source.name, filtered)
             } catch (e: Exception) {
                 errorMessage = "Gagal export ${source.name}: ${e.message}"
                 errorDiagnosticDetail = buildErrorDiagnosticReport(null, errorMessage)
@@ -2696,8 +2605,7 @@ fun MyLiveTV() {
                     loadedChannels
                 }
 
-                val filtered = merged.filterNot { channelDeleteKey(it) in deletedKeys }
-                channels = applySavedChannelOrder(context, source.id, filtered)
+                channels = merged.filterNot { channelDeleteKey(it) in deletedKeys }
                 channelErrors = emptyMap()
 
                 closePlayer()
@@ -2781,6 +2689,11 @@ fun MyLiveTV() {
         folders = folders + created
         expandedFolderIds = expandedFolderIds + created.id
         saveFolders(context, folders)
+
+        val updatedTabs = syncedHeaderTabs + "$TAB_PREFIX_FOLDER${created.id}"
+        headerTabOrder = updatedTabs
+        saveHeaderTabOrder(context, updatedTabs)
+
         newFolderName = ""
         folderMessage = ""
         showCreateFolderDialog = false
@@ -2809,6 +2722,10 @@ fun MyLiveTV() {
         folders = folders.filterNot { it.id == folder.id }
         saveFolders(context, folders)
         expandedFolderIds = expandedFolderIds - folder.id
+
+        val updatedTabs = syncedHeaderTabs.filterNot { it == "$TAB_PREFIX_FOLDER${folder.id}" }
+        headerTabOrder = updatedTabs
+        saveHeaderTabOrder(context, updatedTabs)
 
         if (folderChannels.containsKey(folder.id)) {
             val updatedFolderCh = folderChannels - folder.id
@@ -2984,6 +2901,10 @@ fun MyLiveTV() {
         clearDeletedChannelsForPlaylist(context, source.id)
         playlists = playlists.filterNot { it.id == source.id }
         savePlaylists(context, playlists)
+
+        val updatedTabs = syncedHeaderTabs.filterNot { it == "$TAB_PREFIX_PLAYLIST${source.id}" }
+        headerTabOrder = updatedTabs
+        saveHeaderTabOrder(context, updatedTabs)
 
         if (activePlaylist.id == source.id) {
             selectPlaylist(playlists.first())
@@ -3347,13 +3268,8 @@ fun MyLiveTV() {
         var settingFocused by remember { mutableStateOf(false) }
         var closeDrawerFocused by remember { mutableStateOf(false) }
 
-        val validFolderIds = remember(folders) { folders.map { it.id }.toSet() }
-        val ungroupedPlaylists = remember(playlists, validFolderIds) {
-            playlists.filter { it.folderId.isBlank() || it.folderId !in validFolderIds }
-        }
-
         Column(modifier = modifier) {
-            // BAR NAVIGASI: [✕] -> TV -> SKIP -> REFRESH -> SUSUN (⇄) -> SEARCH -> SETTING
+            // BAR NAVIGASI: [✕] -> TV -> SKIP -> REFRESH -> SUSUN HEADER (⇄) -> SEARCH -> SETTING
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -3507,7 +3423,7 @@ fun MyLiveTV() {
                     )
                 }
 
-                // 4. BUTANG TOGOL SUSUN SEMULA URUTAN FOLDER & SALURAN (KIRI <-> KANAN)
+                // 4. BUTANG TOGOL SUSUN HEADER TAB (FAVORITE, FOLDER, PLAYLIST UTAMA)
                 Box(
                     modifier = Modifier
                         .height(34.dp)
@@ -3531,11 +3447,15 @@ fun MyLiveTV() {
                         .onFocusChanged { reorderFocused = it.isFocused }
                         .focusable()
                         .clickable {
+                            if (showPlaylistMenu) {
+                                showPlaylistMenu = false
+                                saveShowPlaylistMenu(context, false)
+                            }
                             isReorderMode = !isReorderMode
                             toastMessage = if (isReorderMode) {
-                                "⇄ Mod Susun Aktif: Tekan ◀ (kiri) atau ▶ (kanan)"
+                                "⇄ Susun Tab Header: Tekan ◀ (kiri) atau ▶ (kanan)"
                             } else {
-                                "✓ Susunan urutan disimpan"
+                                "✓ Susunan tab header disimpan"
                             }
                         }
                         .padding(horizontal = 7.dp),
@@ -3653,7 +3573,8 @@ fun MyLiveTV() {
             }
 
             if (!showPlaylistMenu) {
-                // Baris Tab Favorite + Folder + Playlist Mendatar (Kiri ke Kanan)
+                // BAR HEADER TAB MENDATAR (FAVORITE, FOLDER, PLAYLIST UTAMA, DLL.)
+                // Boleh disusun semula kiri <-> kanan menggunakan ◀ dan ▶
                 LazyRow(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -3661,261 +3582,323 @@ fun MyLiveTV() {
                     contentPadding = PaddingValues(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    // Tab Favorite
-                    item(key = "favorites_tab") {
-                        val active = showFavorites
-                        var focused by remember { mutableStateOf(false) }
+                    syncedHeaderTabs.forEachIndexed { tabIndex, tabKey ->
+                        val canMoveLeft = tabIndex > 0
+                        val canMoveRight = tabIndex < syncedHeaderTabs.lastIndex
 
-                        Box(
-                            modifier = Modifier
-                                .background(
-                                    color = when {
-                                        focused -> FocusChannelBg
-                                        active -> Color(0xFF42310E)
-                                        else -> Color(0xFF111B2E)
-                                    },
-                                    shape = RoundedCornerShape(8.dp)
-                                )
-                                .border(
-                                    width = 1.dp,
-                                    color = when {
-                                        focused -> FocusChannelBorder
-                                        active -> FavoriteGold
-                                        else -> Color(0x33FFFFFF)
-                                    },
-                                    shape = RoundedCornerShape(8.dp)
-                                )
-                                .onFocusChanged { focused = it.isFocused }
-                                .focusable()
-                                .clickable {
-                                    showFavorites = true
-                                    saveShowFavorites(context, true)
-                                    activeFolderId = null
-                                    selectedCategory = "Semua"
-                                    saveLastCategory(context, "Semua")
+                        when {
+                            tabKey == TAB_KEY_FAVORITES -> {
+                                item(key = TAB_KEY_FAVORITES) {
+                                    val active = showFavorites
+                                    var focused by remember { mutableStateOf(false) }
+
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier
+                                            .background(
+                                                color = when {
+                                                    focused -> FocusChannelBg
+                                                    active -> Color(0xFF42310E)
+                                                    else -> Color(0xFF111B2E)
+                                                },
+                                                shape = RoundedCornerShape(8.dp)
+                                            )
+                                            .border(
+                                                width = if (isReorderMode || active) 1.5.dp else 1.dp,
+                                                color = when {
+                                                    focused -> FocusChannelBorder
+                                                    isReorderMode -> FavoriteGold
+                                                    active -> FavoriteGold
+                                                    else -> Color(0x33FFFFFF)
+                                                },
+                                                shape = RoundedCornerShape(8.dp)
+                                            )
+                                            .onFocusChanged { focused = it.isFocused }
+                                            .focusable()
+                                            .clickable {
+                                                showFavorites = true
+                                                saveShowFavorites(context, true)
+                                                activeFolderId = null
+                                                selectedCategory = "Semua"
+                                                saveLastCategory(context, "Semua")
+                                            }
+                                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                                    ) {
+                                        if (isReorderMode) {
+                                            HeaderTabMoveButton(
+                                                symbol = "◀",
+                                                enabled = canMoveLeft,
+                                                accentColor = FavoriteGold,
+                                                onClick = { moveHeaderTab(tabIndex, tabIndex - 1) }
+                                            )
+                                        }
+
+                                        Text(
+                                            text = "★ Favorite (${favoriteChannels.size})",
+                                            color = if (active) FavoriteGold else Color(0xFFD0DCEB),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+
+                                        if (isReorderMode) {
+                                            HeaderTabMoveButton(
+                                                symbol = "▶",
+                                                enabled = canMoveRight,
+                                                accentColor = FavoriteGold,
+                                                onClick = { moveHeaderTab(tabIndex, tabIndex + 1) }
+                                            )
+                                        }
+                                    }
                                 }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                        ) {
-                            Text(
-                                text = "★ Favorite (${favoriteChannels.size})",
-                                color = if (active) FavoriteGold else Color(0xFFD0DCEB),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
+                            }
 
-                    // Tab Folder + Kawalan Susun Kiri/Kanan + Playlist di dalamnya
-                    folders.forEachIndexed { folderIndex, folder ->
-                        val folderPlaylists = playlists.filter { it.folderId == folder.id }
-                        val savedChCount = folderChannels[folder.id]?.size ?: 0
-                        val isFolderSelected = !showFavorites && activeFolderId == folder.id
-                        val isExpanded = folder.id in expandedFolderIds
-                        val hasActiveChild = !showFavorites && activeFolderId == null && activePlaylist.folderId == folder.id
+                            tabKey.startsWith(TAB_PREFIX_FOLDER) -> {
+                                val folderId = tabKey.removePrefix(TAB_PREFIX_FOLDER)
+                                val folder = folders.firstOrNull { it.id == folderId }
+                                if (folder != null) {
+                                    val folderPlaylists = playlists.filter { it.folderId == folder.id }
+                                    val savedChCount = folderChannels[folder.id]?.size ?: 0
+                                    val isFolderSelected = !showFavorites && activeFolderId == folder.id
+                                    val isExpanded = folder.id in expandedFolderIds
+                                    val hasActiveChild = !showFavorites &&
+                                        activeFolderId == null &&
+                                        activePlaylist.folderId == folder.id
 
-                        item(key = "folder_tab_${folder.id}") {
-                            var focused by remember(folder.id) { mutableStateOf(false) }
+                                    item(key = tabKey) {
+                                        var focused by remember(folder.id) { mutableStateOf(false) }
 
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                modifier = Modifier
-                                    .background(
-                                        color = when {
-                                            focused -> FocusChannelBg
-                                            isFolderSelected -> Color(0xFF392363)
-                                            hasActiveChild -> Color(0xFF2B1E4A)
-                                            isExpanded -> Color(0xFF1D1A36)
-                                            else -> Color(0xFF111B2E)
-                                        },
-                                        shape = RoundedCornerShape(8.dp)
-                                    )
-                                    .border(
-                                        width = if (isFolderSelected || isReorderMode) 1.5.dp else 1.dp,
-                                        color = when {
-                                            focused -> FocusChannelBorder
-                                            isReorderMode -> FavoriteGold.copy(alpha = 0.8f)
-                                            isFolderSelected || hasActiveChild || isExpanded -> FolderPurple
-                                            else -> Color(0x33FFFFFF)
-                                        },
-                                        shape = RoundedCornerShape(8.dp)
-                                    )
-                                    .onFocusChanged { focused = it.isFocused }
-                                    .focusable()
-                                    .clickable {
-                                        if (isFolderSelected) {
-                                            expandedFolderIds = if (isExpanded) {
-                                                expandedFolderIds - folder.id
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            modifier = Modifier
+                                                .background(
+                                                    color = when {
+                                                        focused -> FocusChannelBg
+                                                        isFolderSelected -> Color(0xFF392363)
+                                                        hasActiveChild -> Color(0xFF2B1E4A)
+                                                        isExpanded -> Color(0xFF1D1A36)
+                                                        else -> Color(0xFF111B2E)
+                                                    },
+                                                    shape = RoundedCornerShape(8.dp)
+                                                )
+                                                .border(
+                                                    width = if (isReorderMode || isFolderSelected) 1.5.dp else 1.dp,
+                                                    color = when {
+                                                        focused -> FocusChannelBorder
+                                                        isReorderMode -> FolderPurple
+                                                        isFolderSelected || hasActiveChild || isExpanded -> FolderPurple
+                                                        else -> Color(0x33FFFFFF)
+                                                    },
+                                                    shape = RoundedCornerShape(8.dp)
+                                                )
+                                                .onFocusChanged { focused = it.isFocused }
+                                                .focusable()
+                                                .clickable {
+                                                    if (isFolderSelected) {
+                                                        expandedFolderIds = if (isExpanded) {
+                                                            expandedFolderIds - folder.id
+                                                        } else {
+                                                            expandedFolderIds + folder.id
+                                                        }
+                                                    } else {
+                                                        openFolderChannels(folder)
+                                                    }
+                                                }
+                                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                                        ) {
+                                            if (isReorderMode) {
+                                                HeaderTabMoveButton(
+                                                    symbol = "◀",
+                                                    enabled = canMoveLeft,
+                                                    accentColor = FolderPurple,
+                                                    onClick = { moveHeaderTab(tabIndex, tabIndex - 1) }
+                                                )
+                                            }
+
+                                            val countLabel = if (folderPlaylists.isNotEmpty()) {
+                                                " ($savedChCount • ${folderPlaylists.size}P)"
                                             } else {
-                                                expandedFolderIds + folder.id
+                                                " ($savedChCount)"
                                             }
-                                        } else {
-                                            openFolderChannels(folder)
+                                            Text(
+                                                text = "${if (isFolderSelected || isExpanded) "📂" else "📁"} ${folder.name}$countLabel",
+                                                color = if (isFolderSelected || hasActiveChild || isExpanded) FolderPurple else Color(0xFFD0DCEB),
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+
+                                            if (isReorderMode) {
+                                                HeaderTabMoveButton(
+                                                    symbol = "▶",
+                                                    enabled = canMoveRight,
+                                                    accentColor = FolderPurple,
+                                                    onClick = { moveHeaderTab(tabIndex, tabIndex + 1) }
+                                                )
+                                            }
                                         }
                                     }
-                                    .padding(horizontal = 9.dp, vertical = 5.dp)
-                            ) {
-                                if (isReorderMode) {
-                                    // Butang gerakkan folder ke kiri (◀)
-                                    Box(
-                                        modifier = Modifier
-                                            .background(
-                                                if (folderIndex > 0) FolderPurple.copy(alpha = 0.25f) else Color(0x220A1220),
-                                                RoundedCornerShape(5.dp)
-                                            )
-                                            .border(
-                                                1.dp,
-                                                if (folderIndex > 0) FolderPurple else Color(0x22FFFFFF),
-                                                RoundedCornerShape(5.dp)
-                                            )
-                                            .clickable(enabled = folderIndex > 0) {
-                                                moveFolder(folderIndex, folderIndex - 1)
-                                            }
-                                            .padding(horizontal = 5.dp, vertical = 2.dp)
-                                    ) {
-                                        Text(
-                                            text = "◀",
-                                            color = if (folderIndex > 0) Color.White else Color(0x558B9BB3),
-                                            fontSize = 9.sp,
-                                            fontWeight = FontWeight.ExtraBold
-                                        )
-                                    }
-                                }
 
-                                val countLabel = if (folderPlaylists.isNotEmpty()) {
-                                    " ($savedChCount • ${folderPlaylists.size}P)"
-                                } else {
-                                    " ($savedChCount)"
-                                }
-                                Text(
-                                    text = "${if (isFolderSelected || isExpanded) "📂" else "📁"} ${folder.name}$countLabel",
-                                    color = if (isFolderSelected || hasActiveChild || isExpanded) FolderPurple else Color(0xFFD0DCEB),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                    if (isExpanded && folderPlaylists.isNotEmpty()) {
+                                        items(folderPlaylists, key = { "folder_pl_${it.id}" }) { source ->
+                                            val active = !showFavorites &&
+                                                activeFolderId == null &&
+                                                activePlaylist.id == source.id
+                                            var focused by remember(source.id) { mutableStateOf(false) }
 
-                                if (isReorderMode) {
-                                    // Butang gerakkan folder ke kanan (▶)
-                                    Box(
-                                        modifier = Modifier
-                                            .background(
-                                                if (folderIndex < folders.lastIndex) FolderPurple.copy(alpha = 0.25f) else Color(0x220A1220),
-                                                RoundedCornerShape(5.dp)
-                                            )
-                                            .border(
-                                                1.dp,
-                                                if (folderIndex < folders.lastIndex) FolderPurple else Color(0x22FFFFFF),
-                                                RoundedCornerShape(5.dp)
-                                            )
-                                            .clickable(enabled = folderIndex < folders.lastIndex) {
-                                                moveFolder(folderIndex, folderIndex + 1)
+                                            Box(
+                                                modifier = Modifier
+                                                    .background(
+                                                        color = when {
+                                                            focused -> FocusChannelBg
+                                                            active -> Color(0xFF0E4D3E)
+                                                            else -> Color(0xFF191D33)
+                                                        },
+                                                        shape = RoundedCornerShape(8.dp)
+                                                    )
+                                                    .border(
+                                                        width = 1.dp,
+                                                        color = when {
+                                                            focused -> FocusChannelBorder
+                                                            active -> Color(0xFF65E6A5)
+                                                            else -> FolderPurple.copy(alpha = 0.45f)
+                                                        },
+                                                        shape = RoundedCornerShape(8.dp)
+                                                    )
+                                                    .onFocusChanged { focused = it.isFocused }
+                                                    .focusable()
+                                                    .clickable {
+                                                        if (!active) {
+                                                            selectPlaylist(source)
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                                            ) {
+                                                Text(
+                                                    text = "↳ ${source.name}",
+                                                    color = if (active) Color(0xFF65E6A5) else Color(0xFFD0DCEB),
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
                                             }
-                                            .padding(horizontal = 5.dp, vertical = 2.dp)
-                                    ) {
-                                        Text(
-                                            text = "▶",
-                                            color = if (folderIndex < folders.lastIndex) Color.White else Color(0x558B9BB3),
-                                            fontSize = 9.sp,
-                                            fontWeight = FontWeight.ExtraBold
-                                        )
+                                        }
                                     }
                                 }
                             }
-                        }
 
-                        if (isExpanded && folderPlaylists.isNotEmpty()) {
-                            items(folderPlaylists, key = { "folder_pl_${it.id}" }) { source ->
-                                val active = !showFavorites && activeFolderId == null && activePlaylist.id == source.id
-                                var focused by remember(source.id) { mutableStateOf(false) }
+                            tabKey.startsWith(TAB_PREFIX_PLAYLIST) -> {
+                                val playlistId = tabKey.removePrefix(TAB_PREFIX_PLAYLIST)
+                                val source = ungroupedPlaylists.firstOrNull { it.id == playlistId }
+                                if (source != null) {
+                                    item(key = tabKey) {
+                                        val active = !showFavorites &&
+                                            activeFolderId == null &&
+                                            activePlaylist.id == source.id
+                                        var focused by remember(source.id) { mutableStateOf(false) }
 
-                                Box(
-                                    modifier = Modifier
-                                        .background(
-                                            color = when {
-                                                focused -> FocusChannelBg
-                                                active -> Color(0xFF0E4D3E)
-                                                else -> Color(0xFF191D33)
-                                            },
-                                            shape = RoundedCornerShape(8.dp)
-                                        )
-                                        .border(
-                                            width = 1.dp,
-                                            color = when {
-                                                focused -> FocusChannelBorder
-                                                active -> Color(0xFF65E6A5)
-                                                else -> FolderPurple.copy(alpha = 0.45f)
-                                            },
-                                            shape = RoundedCornerShape(8.dp)
-                                        )
-                                        .onFocusChanged { focused = it.isFocused }
-                                        .focusable()
-                                        .clickable {
-                                            if (!active) {
-                                                selectPlaylist(source)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            modifier = Modifier
+                                                .background(
+                                                    color = when {
+                                                        focused -> FocusChannelBg
+                                                        active -> Color(0xFF0E4D3E)
+                                                        else -> Color(0xFF111B2E)
+                                                    },
+                                                    shape = RoundedCornerShape(8.dp)
+                                                )
+                                                .border(
+                                                    width = if (isReorderMode || active) 1.5.dp else 1.dp,
+                                                    color = when {
+                                                        focused -> FocusChannelBorder
+                                                        isReorderMode -> Color(0xFF65E6A5)
+                                                        active -> Color(0xFF65E6A5)
+                                                        else -> Color(0x33FFFFFF)
+                                                    },
+                                                    shape = RoundedCornerShape(8.dp)
+                                                )
+                                                .onFocusChanged { focused = it.isFocused }
+                                                .focusable()
+                                                .clickable {
+                                                    if (showFavorites || activeFolderId != null) {
+                                                        showFavorites = false
+                                                        saveShowFavorites(context, false)
+                                                        activeFolderId = null
+                                                        selectedCategory = "Semua"
+                                                        saveLastCategory(context, "Semua")
+                                                        if (activePlaylist.id != source.id) {
+                                                            selectPlaylist(source)
+                                                        }
+                                                    } else if (!active) {
+                                                        selectPlaylist(source)
+                                                    }
+                                                }
+                                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                                        ) {
+                                            if (isReorderMode) {
+                                                HeaderTabMoveButton(
+                                                    symbol = "◀",
+                                                    enabled = canMoveLeft,
+                                                    accentColor = Color(0xFF65E6A5),
+                                                    onClick = { moveHeaderTab(tabIndex, tabIndex - 1) }
+                                                )
+                                            }
+
+                                            Text(
+                                                text = "☷ ${source.name}",
+                                                color = if (active) Color(0xFF65E6A5) else Color(0xFFD0DCEB),
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+
+                                            if (isReorderMode) {
+                                                HeaderTabMoveButton(
+                                                    symbol = "▶",
+                                                    enabled = canMoveRight,
+                                                    accentColor = Color(0xFF65E6A5),
+                                                    onClick = { moveHeaderTab(tabIndex, tabIndex + 1) }
+                                                )
                                             }
                                         }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                                ) {
-                                    Text(
-                                        text = "↳ ${source.name}",
-                                        color = if (active) Color(0xFF65E6A5) else Color(0xFFD0DCEB),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    }
                                 }
                             }
                         }
                     }
+                }
 
-                    // Tab Playlist Umum (Luar Folder)
-                    items(ungroupedPlaylists, key = { it.id }) { source ->
-                        val active = !showFavorites && activeFolderId == null && activePlaylist.id == source.id
-                        var focused by remember(source.id) { mutableStateOf(false) }
-
-                        Box(
+                // Bar Petunjuk apabila Mod Susun Tab Header aktif
+                if (isReorderMode) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                            .background(Color(0xFF2B210B), RoundedCornerShape(10.dp))
+                            .border(1.dp, FavoriteGold.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "⇄ Susun Tab Header: Tekan ◀ (kiri) atau ▶ (kanan)",
+                            color = FavoriteGold,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "✓ Selesai",
+                            color = Color(0xFF65E6A5),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
                             modifier = Modifier
-                                .background(
-                                    color = when {
-                                        focused -> FocusChannelBg
-                                        active -> Color(0xFF0E4D3E)
-                                        else -> Color(0xFF111B2E)
-                                    },
-                                    shape = RoundedCornerShape(8.dp)
-                                )
-                                .border(
-                                    width = 1.dp,
-                                    color = when {
-                                        focused -> FocusChannelBorder
-                                        active -> Color(0xFF65E6A5)
-                                        else -> Color(0x33FFFFFF)
-                                    },
-                                    shape = RoundedCornerShape(8.dp)
-                                )
-                                .onFocusChanged { focused = it.isFocused }
-                                .focusable()
                                 .clickable {
-                                    if (showFavorites || activeFolderId != null) {
-                                        showFavorites = false
-                                        saveShowFavorites(context, false)
-                                        activeFolderId = null
-                                        selectedCategory = "Semua"
-                                        saveLastCategory(context, "Semua")
-                                        if (activePlaylist.id != source.id) {
-                                            selectPlaylist(source)
-                                        }
-                                    } else if (!active) {
-                                        selectPlaylist(source)
-                                    }
+                                    isReorderMode = false
+                                    toastMessage = "✓ Susunan tab header disimpan"
                                 }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                        ) {
-                            Text(
-                                text = "☷ ${source.name}",
-                                color = if (active) Color(0xFF65E6A5) else Color(0xFFD0DCEB),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                                .padding(start = 8.dp)
+                        )
                     }
                 }
 
@@ -3962,41 +3945,7 @@ fun MyLiveTV() {
                     }
                 }
 
-                // Bar Petunjuk Mod Susun Aktif
-                if (isReorderMode) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                            .background(Color(0xFF2B210B), RoundedCornerShape(10.dp))
-                            .border(1.dp, FavoriteGold.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "⇄ Mod Susun: ◀ (kiri/atas) • ▶ (kanan/bawah)",
-                            color = FavoriteGold,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = "✓ Selesai",
-                            color = Color(0xFF65E6A5),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            modifier = Modifier
-                                .clickable {
-                                    isReorderMode = false
-                                    toastMessage = "✓ Susunan urutan disimpan"
-                                }
-                                .padding(start = 8.dp)
-                        )
-                    }
-                } else {
-                    Spacer(Modifier.height(8.dp))
-                }
+                Spacer(Modifier.height(8.dp))
 
                 // Senarai Saluran
                 LazyColumn(
@@ -4041,7 +3990,7 @@ fun MyLiveTV() {
                             }
                             "$baseKey#$dupCount"
                         }
-                    ) { index, channel ->
+                    ) { _, channel ->
                         val selected = currentChannel?.name == channel.name
                         val isFav = favoriteChannels.any { isSameChannel(it, channel) }
                         val savedInFolderCount = folders.count { f ->
@@ -4125,98 +4074,83 @@ fun MyLiveTV() {
                                 Spacer(Modifier.width(6.dp))
                             }
 
-                            if (isReorderMode) {
-                                // Kawalan susun semula saluran: ◀ (kiri/atas) & ▶ (kanan/bawah)
-                                ReorderDirectionButtons(
-                                    canMoveLeft = index > 0,
-                                    canMoveRight = index < filteredChannels.lastIndex,
-                                    accentColor = FavoriteGold,
-                                    onMoveLeft = {
-                                        moveVisibleChannel(filteredChannels, index, index - 1)
-                                    },
-                                    onMoveRight = {
-                                        moveVisibleChannel(filteredChannels, index, index + 1)
-                                    }
-                                )
-                            } else {
-                                // Butang Add to (Favorite atau Folder)
-                                Box(
-                                    modifier = Modifier
-                                        .background(
-                                            color = when {
-                                                addToFocused -> FocusChannelBg
-                                                isFav -> Color(0x33FFC266)
-                                                savedInFolderCount > 0 -> Color(0x33B794F6)
-                                                else -> Color(0x441E2E47)
-                                            },
-                                            shape = RoundedCornerShape(8.dp)
-                                        )
-                                        .border(
-                                            width = 1.dp,
-                                            color = when {
-                                                addToFocused -> FocusChannelBorder
-                                                isFav -> FavoriteGold.copy(alpha = 0.75f)
-                                                savedInFolderCount > 0 -> FolderPurple.copy(alpha = 0.75f)
-                                                else -> Accent.copy(alpha = 0.45f)
-                                            },
-                                            shape = RoundedCornerShape(8.dp)
-                                        )
-                                        .onFocusChanged { addToFocused = it.isFocused }
-                                        .focusable()
-                                        .clickable {
-                                            showQuickFolderField = false
-                                            quickFolderInput = ""
-                                            channelToAddTo = channel
-                                        }
-                                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = if (isAddedAnywhere) "✓ Add to" else "+ Add to",
+                            // Butang Add to (Favorite atau Folder)
+                            Box(
+                                modifier = Modifier
+                                    .background(
                                         color = when {
-                                            isFav -> FavoriteGold
-                                            savedInFolderCount > 0 -> FolderPurple
-                                            else -> Accent
+                                            addToFocused -> FocusChannelBg
+                                            isFav -> Color(0x33FFC266)
+                                            savedInFolderCount > 0 -> Color(0x33B794F6)
+                                            else -> Color(0x441E2E47)
                                         },
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1
+                                        shape = RoundedCornerShape(8.dp)
                                     )
-                                }
-
-                                Spacer(Modifier.width(5.dp))
-
-                                // Butang Padam Saluran
-                                Box(
-                                    modifier = Modifier
-                                        .background(
-                                            color = if (delFocused)
-                                                Color(0x66FF8585)
-                                            else
-                                                Color(0xFF331820),
-                                            shape = RoundedCornerShape(8.dp)
-                                        )
-                                        .border(
-                                            width = 1.dp,
-                                            color = if (delFocused)
-                                                FocusChannelBorder
-                                            else
-                                                Color(0x44FF8585),
-                                            shape = RoundedCornerShape(8.dp)
-                                        )
-                                        .onFocusChanged { delFocused = it.isFocused }
-                                        .focusable()
-                                        .clickable { channelToDelete = channel }
-                                        .padding(horizontal = 7.dp, vertical = 5.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "✕",
-                                        color = DangerRed,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
+                                    .border(
+                                        width = 1.dp,
+                                        color = when {
+                                            addToFocused -> FocusChannelBorder
+                                            isFav -> FavoriteGold.copy(alpha = 0.75f)
+                                            savedInFolderCount > 0 -> FolderPurple.copy(alpha = 0.75f)
+                                            else -> Accent.copy(alpha = 0.45f)
+                                        },
+                                        shape = RoundedCornerShape(8.dp)
                                     )
-                                }
+                                    .onFocusChanged { addToFocused = it.isFocused }
+                                    .focusable()
+                                    .clickable {
+                                        showQuickFolderField = false
+                                        quickFolderInput = ""
+                                        channelToAddTo = channel
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (isAddedAnywhere) "✓ Add to" else "+ Add to",
+                                    color = when {
+                                        isFav -> FavoriteGold
+                                        savedInFolderCount > 0 -> FolderPurple
+                                        else -> Accent
+                                    },
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+
+                            Spacer(Modifier.width(5.dp))
+
+                            // Butang Padam Saluran
+                            Box(
+                                modifier = Modifier
+                                    .background(
+                                        color = if (delFocused)
+                                            Color(0x66FF8585)
+                                        else
+                                            Color(0xFF331820),
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (delFocused)
+                                            FocusChannelBorder
+                                        else
+                                            Color(0x44FF8585),
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .onFocusChanged { delFocused = it.isFocused }
+                                    .focusable()
+                                    .clickable { channelToDelete = channel }
+                                    .padding(horizontal = 7.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "✕",
+                                    color = DangerRed,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }
@@ -4285,14 +4219,14 @@ fun MyLiveTV() {
                     // Senarai Folder & Saluran/Playlist di dalamnya
                     if (folders.isNotEmpty()) {
                         Text(
-                            "FOLDER (${folders.size}) • SUSUN ◀ / ▶",
+                            "FOLDER (${folders.size})",
                             color = FolderPurple,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.ExtraBold,
                             modifier = Modifier.padding(top = 2.dp)
                         )
 
-                        folders.forEachIndexed { folderIndex, folder ->
+                        folders.forEach { folder ->
                             val folderPlaylists = playlists.filter { it.folderId == folder.id }
                             val savedChCount = folderChannels[folder.id]?.size ?: 0
                             val isExpanded = folder.id in expandedFolderIds
@@ -4334,18 +4268,6 @@ fun MyLiveTV() {
                                     )
                                 }
 
-                                // Susun Folder Kiri (◀) / Kanan (▶)
-                                ReorderDirectionButtons(
-                                    canMoveLeft = folderIndex > 0,
-                                    canMoveRight = folderIndex < folders.lastIndex,
-                                    accentColor = FolderPurple,
-                                    compact = true,
-                                    onMoveLeft = { moveFolder(folderIndex, folderIndex - 1) },
-                                    onMoveRight = { moveFolder(folderIndex, folderIndex + 1) }
-                                )
-
-                                Spacer(Modifier.width(5.dp))
-
                                 // Export Saluran dalam Folder (.m3u)
                                 Box(
                                     modifier = Modifier
@@ -4353,12 +4275,12 @@ fun MyLiveTV() {
                                         .border(1.dp, FolderPurple.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
                                         .focusable()
                                         .clickable { exportFolderChannels(folder) }
-                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                        .padding(horizontal = 7.dp, vertical = 4.dp)
                                 ) {
-                                    Text("⇩", color = FolderPurple, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text("⇩", color = FolderPurple, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 }
 
-                                Spacer(Modifier.width(5.dp))
+                                Spacer(Modifier.width(6.dp))
 
                                 // Edit Nama Folder
                                 Box(
@@ -4371,12 +4293,12 @@ fun MyLiveTV() {
                                             editFolderMessage = ""
                                             editingFolder = folder
                                         }
-                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                        .padding(horizontal = 7.dp, vertical = 4.dp)
                                 ) {
-                                    Text("✎", color = Accent, fontSize = 11.sp)
+                                    Text("✎", color = Accent, fontSize = 12.sp)
                                 }
 
-                                Spacer(Modifier.width(5.dp))
+                                Spacer(Modifier.width(6.dp))
 
                                 // Padam Folder
                                 Box(
@@ -4385,9 +4307,9 @@ fun MyLiveTV() {
                                         .border(1.dp, Color(0x44FF8585), RoundedCornerShape(6.dp))
                                         .focusable()
                                         .clickable { deleteFolder(folder) }
-                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                        .padding(horizontal = 7.dp, vertical = 4.dp)
                                 ) {
-                                    Text("✕", color = DangerRed, fontSize = 11.sp)
+                                    Text("✕", color = DangerRed, fontSize = 12.sp)
                                 }
                             }
 
@@ -4879,6 +4801,11 @@ fun MyLiveTV() {
                                                 )
                                                 folders = folders + created
                                                 saveFolders(context, folders)
+
+                                                val updatedTabs = syncedHeaderTabs + "$TAB_PREFIX_FOLDER${created.id}"
+                                                headerTabOrder = updatedTabs
+                                                saveHeaderTabOrder(context, updatedTabs)
+
                                                 toggleChannelInFolder(created, targetChannel)
                                                 quickFolderInput = ""
                                                 showQuickFolderField = false
