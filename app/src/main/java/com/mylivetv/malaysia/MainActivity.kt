@@ -1,4 +1,3 @@
-
 package com.mylivetv.malaysia
 
 import android.content.Intent
@@ -9,6 +8,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -22,6 +22,7 @@ import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.annotation.OptIn
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,12 +30,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -51,12 +51,16 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.ParserException
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.common.ParserException
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
+import androidx.media3.exoplayer.drm.FrameworkMediaDrm
+import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.TrackSelectionDialogBuilder
@@ -92,7 +96,8 @@ data class Channel(
     val pageUrl: String = "",
     val userAgent: String = "",
     val referrer: String = "",
-    val drmType: String = ""
+    val drmType: String = "",
+    val licenseKey: String = ""
 )
 
 data class PlaylistSource(
@@ -219,9 +224,7 @@ private fun detectChannelCategory(
     }
 }
 
-// PARSER M3U + PENGESANAN DRM
-// Hanya mengesan metadata DRM.
-// Nilai license_key tidak disimpan atau digunakan.
+// PARSER M3U + SOKONGAN DRM (WIDEVINE & CLEARKEY)
 private fun parseM3U(content: String): List<Channel> {
     val result = mutableListOf<Channel>()
 
@@ -230,7 +233,7 @@ private fun parseM3U(content: String): List<Channel> {
     var userAgent = ""
     var referrer = ""
     var drmType = ""
-    var hasLicenseKey = ""
+    var licenseKey = ""
 
     content.lineSequence().forEach { raw ->
         val line = raw.trim()
@@ -248,22 +251,23 @@ private fun parseM3U(content: String): List<Channel> {
                 when {
                     key.endsWith("license_type") -> {
                         drmType = when (value.lowercase()) {
-                            "org.w3.clearkey" -> "ClearKey"
-                            "com.widevine.alpha" -> "Widevine"
-                            "clearkey" -> "ClearKey"
-                            "widevine" -> "Widevine"
-                            else -> value.ifBlank {
-                                "DRM tidak diketahui"
-                            }
+                            "org.w3.clearkey", "clearkey" -> "ClearKey"
+                            "com.widevine.alpha", "widevine" -> "Widevine"
+                            else -> value.ifBlank { "DRM tidak diketahui" }
                         }
                     }
 
                     key.endsWith("license_key") -> {
-                        // Jangan simpan nilai kunci.
-                        hasLicenseKey = value.isNotBlank()
+                        licenseKey = value
 
-                        if (drmType.isBlank()) {
-                            drmType = "DRM tidak dikenal pasti"
+                        if (drmType.isBlank() && licenseKey.isNotBlank()) {
+                            drmType = if (licenseKey.contains(":") &&
+                                !licenseKey.startsWith("http", true)
+                            ) {
+                                "ClearKey"
+                            } else {
+                                "DRM tidak dikenal pasti"
+                            }
                         }
                     }
                 }
@@ -297,6 +301,8 @@ private fun parseM3U(content: String): List<Channel> {
              line.startsWith("https://", true)) &&
                 name.isNotBlank() -> {
 
+                val hasLicenseKey = licenseKey.isNotBlank()
+
                 val finalDrmType = when {
                     drmType.isNotBlank() && hasLicenseKey ->
                         "$drmType (lesen dikesan)"
@@ -320,7 +326,8 @@ private fun parseM3U(content: String): List<Channel> {
                         url = line,
                         userAgent = userAgent,
                         referrer = referrer,
-                        drmType = finalDrmType
+                        drmType = finalDrmType,
+                        licenseKey = licenseKey
                     )
                 )
 
@@ -329,7 +336,7 @@ private fun parseM3U(content: String): List<Channel> {
                 userAgent = ""
                 referrer = ""
                 drmType = ""
-                hasLicenseKey = false
+                licenseKey = ""
             }
         }
     }
@@ -384,7 +391,8 @@ private fun mergeChannels(playlist: List<Channel>): List<Channel> {
                 url = "",
                 userAgent = "",
                 referrer = "",
-                drmType = ""
+                drmType = "",
+                licenseKey = ""
             )
         } else {
             val match = playlist.firstOrNull {
@@ -400,13 +408,64 @@ private fun mergeChannels(playlist: List<Channel>): List<Channel> {
                     url = match.url,
                     userAgent = match.userAgent,
                     referrer = match.referrer,
-                    drmType = match.drmType
+                    drmType = match.drmType,
+                    licenseKey = match.licenseKey
                 )
             } else default
         }
     }
 }
 
+private fun hexToBase64Url(hex: String): String? {
+    val clean = hex.trim().replace("-", "")
+    if (clean.isEmpty() || clean.length % 2 != 0) return null
+    return try {
+        val bytes = ByteArray(clean.length / 2) { i ->
+            clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+        Base64.encodeToString(
+            bytes,
+            Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP
+        )
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun buildClearKeyJson(rawKey: String): String? {
+    val trimmed = rawKey.trim()
+    if (trimmed.startsWith("{")) return trimmed
+
+    val pairs = trimmed.split(",")
+        .map { it.trim() }
+        .filter { it.contains(":") }
+
+    if (pairs.isEmpty()) return null
+
+    val keysArray = JSONArray()
+    pairs.forEach { pair ->
+        val parts = pair.split(":", limit = 2)
+        val kid = hexToBase64Url(parts[0]) ?: return@forEach
+        val key = hexToBase64Url(parts[1]) ?: return@forEach
+
+        keysArray.put(
+            JSONObject().apply {
+                put("kty", "oct")
+                put("kid", kid)
+                put("k", key)
+            }
+        )
+    }
+
+    if (keysArray.length() == 0) return null
+
+    return JSONObject().apply {
+        put("keys", keysArray)
+        put("type", "temporary")
+    }.toString()
+}
+
+@OptIn(UnstableApi::class)
 private fun createChannelMediaSource(
     context: android.content.Context,
     channel: Channel,
@@ -438,6 +497,33 @@ private fun createChannelMediaSource(
     val mediaSourceFactory = DefaultMediaSourceFactory(context)
         .setDataSourceFactory(httpFactory)
 
+    val drmLower = channel.drmType.lowercase()
+    val rawKey = channel.licenseKey.trim()
+    val isClearKey = drmLower.contains("clearkey")
+    val isWidevine = drmLower.contains("widevine")
+    val isKeyUrl = rawKey.startsWith("http://", true) ||
+        rawKey.startsWith("https://", true)
+
+    // ClearKey berbentuk kid:key atau JSON (local DRM callback)
+    if (isClearKey && rawKey.isNotBlank() && !isKeyUrl) {
+        val clearKeyJson = buildClearKeyJson(rawKey)
+        if (clearKeyJson != null) {
+            val drmCallback = LocalMediaDrmCallback(
+                clearKeyJson.toByteArray(Charsets.UTF_8)
+            )
+            val drmSessionManager = DefaultDrmSessionManager.Builder()
+                .setUuidAndExoMediaDrmProvider(
+                    C.CLEARKEY_UUID,
+                    FrameworkMediaDrm.DEFAULT_PROVIDER
+                )
+                .build(drmCallback)
+
+            mediaSourceFactory.setDrmSessionManagerProvider {
+                drmSessionManager
+            }
+        }
+    }
+
     val mediaItem = MediaItem.Builder()
         .setUri(channel.url)
         .apply {
@@ -449,6 +535,22 @@ private fun createChannelMediaSource(
 
                 streamUrl.endsWith(".mpd", true) ->
                     setMimeType(MimeTypes.APPLICATION_MPD)
+            }
+
+            // Widevine atau ClearKey berbentuk URL lesen
+            if (rawKey.isNotBlank() && isKeyUrl) {
+                val drmUuid = when {
+                    isClearKey -> C.CLEARKEY_UUID
+                    isWidevine -> C.WIDEVINE_UUID
+                    else -> C.WIDEVINE_UUID
+                }
+
+                val drmConfig = MediaItem.DrmConfiguration.Builder(drmUuid)
+                    .setLicenseUri(rawKey)
+                    .setLicenseRequestHeaders(headers)
+                    .build()
+
+                setDrmConfiguration(drmConfig)
             }
 
             if (subtitleUrl.isNotBlank()) {
@@ -1085,7 +1187,7 @@ fun MyLiveTV() {
         }
     }
 
-    // MAIN PLAY CHANNEL + DRM DETECTION
+    // MAIN PLAY CHANNEL + SOKONGAN DRM
     fun playChannel(channel: Channel) {
         errorMessage = ""
         detectedStreamUrl = ""
@@ -1093,8 +1195,9 @@ fun MyLiveTV() {
         newSubtitleUrl = ""
         subtitleMessage = ""
 
-        // Saluran yang mempunyai metadata DRM memerlukan lesen rasmi.
+        // Sekat hanya jika DRM dikesan tetapi tiada licenseKey dalam playlist
         if (channel.drmType.isNotBlank() &&
+            channel.licenseKey.isBlank() &&
             channel.url.isNotBlank()
         ) {
             closeWebPlayer()
@@ -1107,8 +1210,7 @@ fun MyLiveTV() {
 
             errorMessage =
                 "${channel.name}: ${channel.drmType}. " +
-                "Saluran ini memerlukan konfigurasi DRM dan lesen " +
-                "yang sah daripada penyedia kandungan."
+                "Kunci lesen (license_key) tidak dijumpai dalam playlist."
 
             return
         }
