@@ -70,7 +70,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -86,6 +88,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -148,8 +151,8 @@ private val FolderPurple = Color(0xFFB794F6)
 private val DangerRed = Color(0xFFFF8585)
 private val SelectedChannelBg = Color(0xFF123B55)
 private val SelectedChannelBorder = Color(0xFF19C8F5)
-private val FocusChannelBg = Color(0xFF17617D)
-private val FocusChannelBorder = Color(0xFF8BE8FF)
+private val FocusChannelBg = Color(0xFF1E789C)
+private val FocusChannelBorder = Color(0xFFB8F2FF)
 
 data class Channel(
     val name: String,
@@ -1754,7 +1757,7 @@ private fun AnimatedCcButton(
     val scale by animateFloatAsState(
         targetValue = when {
             isPressed -> 0.94f
-            isFocused -> 1.03f
+            isFocused -> 1.04f
             else -> 1f
         },
         animationSpec = spring(
@@ -1769,16 +1772,17 @@ private fun AnimatedCcButton(
             .fillMaxWidth()
             .scale(scale)
             .background(
-                color = if (isFocused || isPressed)
-                    accentColor.copy(alpha = 0.25f)
-                else
-                    Color(0x4D1E2E47),
+                color = when {
+                    isPressed -> accentColor.copy(alpha = 0.50f)
+                    isFocused -> accentColor.copy(alpha = 0.40f)
+                    else -> Color(0x4D1E2E47)
+                },
                 shape = RoundedCornerShape(10.dp)
             )
             .border(
-                width = if (isFocused) 1.5.dp else 1.dp,
+                width = if (isFocused || isPressed) 2.dp else 1.dp,
                 color = if (isFocused || isPressed)
-                    accentColor
+                    FocusChannelBorder
                 else
                     Color(0x558B9BB3),
                 shape = RoundedCornerShape(10.dp)
@@ -1797,7 +1801,7 @@ private fun AnimatedCcButton(
             text = text,
             color = Color.White,
             fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold
+            fontWeight = if (isFocused) FontWeight.ExtraBold else FontWeight.SemiBold
         )
     }
 }
@@ -2152,6 +2156,7 @@ fun MyLiveTV() {
     val scope = rememberCoroutineScope()
     val mainActivity = context as? MainActivity
     val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
 
     val exoPlayer = remember { ExoPlayer.Builder(context).build() }
 
@@ -2327,7 +2332,7 @@ fun MyLiveTV() {
     LaunchedEffect(currentChannel, channelOpenTrigger) {
         if (currentChannel != null && channelOpenTrigger > 0) {
             showChannelNumberOnOpen = true
-            delay(3500)
+            delay(30_000L)
             showChannelNumberOnOpen = false
         } else {
             showChannelNumberOnOpen = false
@@ -2486,7 +2491,7 @@ fun MyLiveTV() {
         folderChannels = updatedMap
         saveFolderChannels(context, updatedMap)
         toastMessage = if (exists) {
-            "📁 ${channel.name} dibuang dari ${folder.name}"
+            "📁 ${channel.name} dikeluarkan dari folder ${folder.name}"
         } else {
             "✓ ${channel.name} ditambah ke folder ${folder.name}"
         }
@@ -4787,16 +4792,22 @@ fun MyLiveTV() {
                         }
                     ) { idx, channel ->
                         val selected = currentChannel?.name == channel.name
-                        val displayNumber = resolveChannelDisplayNumber(
-                            channel = channel,
-                            primaryList = activeChannelList,
-                            fallbackList = channels
-                        ).let { if (channel.channelNumber != null) it else idx + 1 }
+                        val displayNumber = if (channel.channelNumber != null && channel.channelNumber > 0) {
+                            channel.channelNumber
+                        } else {
+                            idx + 1
+                        }
                         val isFav = favoriteChannels.any { isSameChannel(it, channel) }
-                        val savedInFolderCount = folders.count { f ->
+                        val matchedFolders = folders.filter { f ->
                             folderChannels[f.id].orEmpty().any { isSameChannel(it, channel) }
                         }
-                        val isAddedAnywhere = isFav || savedInFolderCount > 0
+                        val savedInFolderCount = matchedFolders.size
+                        val addToButtonLabel = when {
+                            savedInFolderCount == 1 -> "📁 ${matchedFolders.first().name}"
+                            savedInFolderCount > 1 -> "📁 ${matchedFolders.first().name} +${savedInFolderCount - 1}"
+                            isFav -> "★ Favorite"
+                            else -> "+ Add to"
+                        }
                         val channelError = channelErrors[channelDeleteKey(channel)]
                         var focused by remember(channel.name, channel.url) {
                             mutableStateOf(false)
@@ -4959,21 +4970,22 @@ fun MyLiveTV() {
 
                             Box(
                                 modifier = actionButtonDpadScrollModifier
+                                    .widthIn(max = 96.dp)
                                     .background(
                                         color = when {
                                             addToFocused -> FocusChannelBg
-                                            isFav -> Color(0x33FFC266)
-                                            savedInFolderCount > 0 -> Color(0x33B794F6)
+                                            savedInFolderCount > 0 -> Color(0x38B794F6)
+                                            isFav -> Color(0x38FFC266)
                                             else -> Color(0x441E2E47)
                                         },
                                         shape = RoundedCornerShape(8.dp)
                                     )
                                     .border(
-                                        width = 1.dp,
+                                        width = if (addToFocused) 1.5.dp else 1.dp,
                                         color = when {
                                             addToFocused -> FocusChannelBorder
-                                            isFav -> FavoriteGold.copy(alpha = 0.75f)
-                                            savedInFolderCount > 0 -> FolderPurple.copy(alpha = 0.75f)
+                                            savedInFolderCount > 0 -> FolderPurple.copy(alpha = 0.85f)
+                                            isFav -> FavoriteGold.copy(alpha = 0.85f)
                                             else -> Accent.copy(alpha = 0.45f)
                                         },
                                         shape = RoundedCornerShape(8.dp)
@@ -4981,23 +4993,29 @@ fun MyLiveTV() {
                                     .onFocusChanged { addToFocused = it.isFocused }
                                     .focusable()
                                     .clickable {
-                                        showQuickFolderField = false
-                                        quickFolderInput = ""
-                                        channelToAddTo = channel
+                                        if (savedInFolderCount == 1 && !isFav) {
+                                            toggleChannelInFolder(matchedFolders.first(), channel)
+                                        } else {
+                                            showQuickFolderField = false
+                                            quickFolderInput = ""
+                                            channelToAddTo = channel
+                                        }
                                     }
                                     .padding(horizontal = 7.dp, vertical = 5.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = if (isAddedAnywhere) "✓ Add to" else "+ Add to",
+                                    text = addToButtonLabel,
                                     color = when {
-                                        isFav -> FavoriteGold
+                                        addToFocused -> Color.White
                                         savedInFolderCount > 0 -> FolderPurple
+                                        isFav -> FavoriteGold
                                         else -> Accent
                                     },
-                                    fontSize = 9.5.sp,
+                                    fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
 
@@ -5708,7 +5726,7 @@ fun MyLiveTV() {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0x66000000))
+                        .background(Color(0x88000000))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -5730,18 +5748,47 @@ fun MyLiveTV() {
                 val targetChannel = channelToAddTo
                 if (targetChannel != null) {
                     val isFav = favoriteChannels.any { isSameChannel(it, targetChannel) }
+                    val addToDialogFocusRequester = remember { FocusRequester() }
+                    var favRowFocused by remember(targetChannel.name, targetChannel.url) {
+                        mutableStateOf(false)
+                    }
+                    var newFolderBtnFocused by remember { mutableStateOf(false) }
+
+                    LaunchedEffect(targetChannel) {
+                        focusManager.clearFocus(force = true)
+                        delay(80)
+                        runCatching { addToDialogFocusRequester.requestFocus() }
+                    }
 
                     Column(
                         modifier = Modifier
                             .widthIn(max = 360.dp)
                             .fillMaxWidth()
+                            .focusGroup()
+                            .onPreviewKeyEvent { event ->
+                                if (event.type == KeyEventType.KeyDown) {
+                                    when (event.key) {
+                                        Key.DirectionDown -> {
+                                            focusManager.moveFocus(FocusDirection.Down)
+                                            true
+                                        }
+                                        Key.DirectionUp -> {
+                                            focusManager.moveFocus(FocusDirection.Up)
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                } else {
+                                    false
+                                }
+                            }
                             .background(
-                                color = Color(0xEB0A1220),
+                                color = Color(0xF50A1220),
                                 shape = RoundedCornerShape(18.dp)
                             )
                             .border(
-                                width = 1.dp,
-                                color = Accent.copy(alpha = 0.7f),
+                                width = 1.5.dp,
+                                color = Accent,
                                 shape = RoundedCornerShape(18.dp)
                             )
                             .padding(16.dp),
@@ -5788,15 +5835,25 @@ fun MyLiveTV() {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .focusRequester(addToDialogFocusRequester)
                                 .background(
-                                    if (isFav) Color(0xFF42310E) else CardBg,
+                                    when {
+                                        favRowFocused -> Color(0x66FFC266)
+                                        isFav -> Color(0xFF42310E)
+                                        else -> CardBg
+                                    },
                                     RoundedCornerShape(12.dp)
                                 )
                                 .border(
-                                    1.dp,
-                                    if (isFav) FavoriteGold else FavoriteGold.copy(alpha = 0.4f),
+                                    width = if (favRowFocused) 2.dp else 1.dp,
+                                    color = when {
+                                        favRowFocused -> FocusChannelBorder
+                                        isFav -> FavoriteGold
+                                        else -> FavoriteGold.copy(alpha = 0.4f)
+                                    },
                                     RoundedCornerShape(12.dp)
                                 )
+                                .onFocusChanged { favRowFocused = it.isFocused }
                                 .focusable()
                                 .clickable { toggleFavorite(targetChannel) }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -5821,7 +5878,7 @@ fun MyLiveTV() {
                             }
                             Text(
                                 text = if (isFav) "✓ DITAMBAH" else "+ TAMBAH",
-                                color = if (isFav) FavoriteGold else Color(0xFF91A4C0),
+                                color = if (favRowFocused) Color.White else if (isFav) FavoriteGold else Color(0xFF91A4C0),
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -5840,16 +5897,32 @@ fun MyLiveTV() {
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
-                            Text(
-                                text = if (showQuickFolderField) "Batal" else "+ Folder Baru",
-                                color = Accent,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.clickable {
-                                    showQuickFolderField = !showQuickFolderField
-                                    quickFolderInput = ""
-                                }
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .background(
+                                        color = if (newFolderBtnFocused) Color(0x6619C8F5) else Color.Transparent,
+                                        shape = RoundedCornerShape(6.dp)
+                                    )
+                                    .border(
+                                        width = if (newFolderBtnFocused) 1.5.dp else 0.dp,
+                                        color = if (newFolderBtnFocused) FocusChannelBorder else Color.Transparent,
+                                        shape = RoundedCornerShape(6.dp)
+                                    )
+                                    .onFocusChanged { newFolderBtnFocused = it.isFocused }
+                                    .focusable()
+                                    .clickable {
+                                        showQuickFolderField = !showQuickFolderField
+                                        quickFolderInput = ""
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = if (showQuickFolderField) "Batal" else "+ Folder Baru",
+                                    color = if (newFolderBtnFocused) Color.White else Accent,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
 
                         if (showQuickFolderField) {
@@ -5870,7 +5943,7 @@ fun MyLiveTV() {
                                     colors = OutlinedTextFieldDefaults.colors(
                                         focusedTextColor = Color.White,
                                         unfocusedTextColor = Color.White,
-                                        focusedBorderColor = FolderPurple,
+                                        focusedBorderColor = FocusChannelBorder,
                                         unfocusedBorderColor = Color(0x558B9BB3),
                                         cursorColor = FolderPurple
                                     ),
@@ -5880,6 +5953,7 @@ fun MyLiveTV() {
                                     modifier = Modifier
                                         .background(Color(0xFF4A3285), RoundedCornerShape(10.dp))
                                         .border(1.dp, FolderPurple, RoundedCornerShape(10.dp))
+                                        .focusable()
                                         .clickable {
                                             val cleanName = quickFolderInput.trim()
                                             if (cleanName.isNotBlank() &&
@@ -5924,19 +5998,31 @@ fun MyLiveTV() {
                                 folders.forEach { folder ->
                                     val savedList = folderChannels[folder.id].orEmpty()
                                     val isInFolder = savedList.any { isSameChannel(it, targetChannel) }
+                                    var folderRowFocused by remember(folder.id) {
+                                        mutableStateOf(false)
+                                    }
 
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .background(
-                                                if (isInFolder) Color(0xFF2B1E4A) else CardBg,
+                                                when {
+                                                    folderRowFocused -> Color(0x66B794F6)
+                                                    isInFolder -> Color(0xFF2B1E4A)
+                                                    else -> CardBg
+                                                },
                                                 RoundedCornerShape(10.dp)
                                             )
                                             .border(
-                                                1.dp,
-                                                if (isInFolder) FolderPurple else Color(0x33FFFFFF),
+                                                width = if (folderRowFocused) 2.dp else 1.dp,
+                                                color = when {
+                                                    folderRowFocused -> FocusChannelBorder
+                                                    isInFolder -> FolderPurple
+                                                    else -> Color(0x33FFFFFF)
+                                                },
                                                 RoundedCornerShape(10.dp)
                                             )
+                                            .onFocusChanged { folderRowFocused = it.isFocused }
                                             .focusable()
                                             .clickable { toggleChannelInFolder(folder, targetChannel) }
                                             .padding(horizontal = 12.dp, vertical = 9.dp),
@@ -5970,8 +6056,8 @@ fun MyLiveTV() {
                                         }
 
                                         Text(
-                                            text = if (isInFolder) "✓ DALAM FOLDER" else "+ TAMBAH",
-                                            color = if (isInFolder) FolderPurple else Color(0xFF91A4C0),
+                                            text = if (isInFolder) "✓ KELUARKAN" else "+ TAMBAH",
+                                            color = if (folderRowFocused) Color.White else if (isInFolder) DangerRed else Color(0xFF91A4C0),
                                             fontSize = 9.5.sp,
                                             fontWeight = FontWeight.Bold
                                         )
