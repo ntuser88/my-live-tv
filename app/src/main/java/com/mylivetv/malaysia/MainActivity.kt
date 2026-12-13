@@ -3174,7 +3174,6 @@ fun MyLiveTV() {
         }
     }
 
-    // UPLOAD FAIL SARI KATA (.SRT / .VTT) — DIALOG CC TUTUP SELEPAS SELESAI UPLOAD
     val subtitleFilePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -3302,7 +3301,6 @@ fun MyLiveTV() {
         refreshPlaylist(activePlaylist, restoreLastChannel = true)
     }
 
-    // KAWALAN SUBTITLE — AUTO, OFF, BAHASA YANG ADA (TUTUP DIALOG) & INPUT URL / UPLOAD (TUTUP SELEPAS SELESAI)
     fun subtitleOff() {
         exoPlayer.trackSelectionParameters =
             exoPlayer.trackSelectionParameters
@@ -3707,10 +3705,36 @@ fun MyLiveTV() {
         val searchInputFocusRequester = remember { FocusRequester() }
         var wasSearchTypingMode by remember { mutableStateOf(false) }
 
+        fun openSearchKeyboard() {
+            if (showPlaylistMenu) {
+                showPlaylistMenu = false
+                saveShowPlaylistMenu(context, false)
+            }
+            if (!isSearchTypingMode) {
+                isSearchTypingMode = true
+            }
+            scope.launch {
+                delay(60)
+                runCatching { searchInputFocusRequester.requestFocus() }
+                keyboardController?.show()
+            }
+        }
+
+        fun closeSearchKeyboard(focusSearchButton: Boolean = true) {
+            isSearchTypingMode = false
+            keyboardController?.hide()
+            if (focusSearchButton) {
+                scope.launch {
+                    delay(60)
+                    runCatching { searchButtonFocusRequester.requestFocus() }
+                }
+            }
+        }
+
         LaunchedEffect(isSearchTypingMode) {
             if (isSearchTypingMode) {
                 wasSearchTypingMode = true
-                delay(60)
+                delay(70)
                 runCatching { searchInputFocusRequester.requestFocus() }
                 keyboardController?.show()
             } else if (wasSearchTypingMode) {
@@ -3824,7 +3848,7 @@ fun MyLiveTV() {
                         .onFocusChanged { tvFocused = it.isFocused }
                         .focusable()
                         .clickable {
-                            isSearchTypingMode = false
+                            closeSearchKeyboard(focusSearchButton = false)
                             showPlaylistMenu = false
                             saveShowPlaylistMenu(context, false)
                         }
@@ -3863,7 +3887,7 @@ fun MyLiveTV() {
                         .onFocusChanged { offFocused = it.isFocused }
                         .focusable()
                         .clickable {
-                            isSearchTypingMode = false
+                            closeSearchKeyboard(focusSearchButton = false)
                             val nextState = !autoSkipError
                             autoSkipError = nextState
                             saveAutoSkipError(context, nextState)
@@ -3911,7 +3935,7 @@ fun MyLiveTV() {
                         .onFocusChanged { refreshFocused = it.isFocused }
                         .focusable()
                         .clickable {
-                            isSearchTypingMode = false
+                            closeSearchKeyboard(focusSearchButton = false)
                             refreshPlaylist()
                         }
                         .padding(horizontal = 7.dp),
@@ -3948,7 +3972,7 @@ fun MyLiveTV() {
                         .onFocusChanged { reorderFocused = it.isFocused }
                         .focusable()
                         .clickable {
-                            isSearchTypingMode = false
+                            closeSearchKeyboard(focusSearchButton = false)
                             if (showPlaylistMenu) {
                                 showPlaylistMenu = false
                                 saveShowPlaylistMenu(context, false)
@@ -3973,6 +3997,7 @@ fun MyLiveTV() {
                 }
 
                 if (!isSearchTypingMode) {
+                    // Hanya fokus apabila dinavigasi; buka papan kekunci HANYA apabila ditekan OK (DirectionCenter/Enter/klik)
                     Row(
                         modifier = Modifier
                             .weight(1f)
@@ -3996,13 +4021,19 @@ fun MyLiveTV() {
                             )
                             .focusRequester(searchButtonFocusRequester)
                             .onFocusChanged { searchBtnFocused = it.isFocused }
+                            .onPreviewKeyEvent { keyEvent ->
+                                if (keyEvent.type == KeyEventType.KeyDown &&
+                                    (keyEvent.key == Key.DirectionCenter || keyEvent.key == Key.Enter)
+                                ) {
+                                    openSearchKeyboard()
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
                             .focusable()
                             .clickable {
-                                if (showPlaylistMenu) {
-                                    showPlaylistMenu = false
-                                    saveShowPlaylistMenu(context, false)
-                                }
-                                isSearchTypingMode = true
+                                openSearchKeyboard()
                             }
                             .padding(horizontal = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -4057,7 +4088,7 @@ fun MyLiveTV() {
                             .background(Color(0xFF10243B), RoundedCornerShape(10.dp))
                             .border(
                                 width = 1.5.dp,
-                                color = FocusChannelBorder,
+                                color = if (searchInputFocused) FocusChannelBorder else Accent,
                                 shape = RoundedCornerShape(10.dp)
                             )
                             .padding(horizontal = 6.dp),
@@ -4071,7 +4102,16 @@ fun MyLiveTV() {
                         )
 
                         Box(
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    searchInputFocusRequester.requestFocus()
+                                    keyboardController?.show()
+                                },
                             contentAlignment = Alignment.CenterStart
                         ) {
                             if (searchQuery.isEmpty()) {
@@ -4097,8 +4137,14 @@ fun MyLiveTV() {
                                     imeAction = ImeAction.Search
                                 ),
                                 keyboardActions = KeyboardActions(
-                                    onSearch = { isSearchTypingMode = false },
-                                    onDone = { isSearchTypingMode = false }
+                                    onSearch = {
+                                        isSearchTypingMode = false
+                                        keyboardController?.hide()
+                                    },
+                                    onDone = {
+                                        isSearchTypingMode = false
+                                        keyboardController?.hide()
+                                    }
                                 ),
                                 textStyle = TextStyle(
                                     color = Color.White,
@@ -4110,26 +4156,20 @@ fun MyLiveTV() {
                                     .focusRequester(searchInputFocusRequester)
                                     .onFocusChanged { state ->
                                         searchInputFocused = state.isFocused
-                                        if (state.isFocused) {
+                                        if (state.isFocused && isSearchTypingMode) {
                                             keyboardController?.show()
                                         }
-                                    }
-                                    .clickable {
-                                        keyboardController?.show()
                                     }
                                     .onPreviewKeyEvent { keyEvent ->
                                         if (keyEvent.type == KeyEventType.KeyDown) {
                                             when (keyEvent.key) {
                                                 Key.DirectionCenter, Key.Enter -> {
+                                                    searchInputFocusRequester.requestFocus()
                                                     keyboardController?.show()
                                                     false
                                                 }
-                                                Key.DirectionDown -> {
-                                                    isSearchTypingMode = false
-                                                    false
-                                                }
-                                                Key.Escape -> {
-                                                    isSearchTypingMode = false
+                                                Key.Escape, Key.Back -> {
+                                                    closeSearchKeyboard(focusSearchButton = true)
                                                     true
                                                 }
                                                 else -> false
@@ -4154,7 +4194,9 @@ fun MyLiveTV() {
                                 )
                                 .onFocusChanged { doneTypingFocused = it.isFocused }
                                 .focusable()
-                                .clickable { isSearchTypingMode = false }
+                                .clickable {
+                                    closeSearchKeyboard(focusSearchButton = true)
+                                }
                                 .padding(horizontal = 5.dp, vertical = 2.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -4187,7 +4229,7 @@ fun MyLiveTV() {
                         .onFocusChanged { settingFocused = it.isFocused }
                         .focusable()
                         .clickable {
-                            isSearchTypingMode = false
+                            closeSearchKeyboard(focusSearchButton = false)
                             val nextMenu = !showPlaylistMenu
                             showPlaylistMenu = nextMenu
                             saveShowPlaylistMenu(context, nextMenu)
@@ -4218,7 +4260,7 @@ fun MyLiveTV() {
                             .onFocusChanged { closeDrawerFocused = it.isFocused }
                             .focusable()
                             .clickable {
-                                isSearchTypingMode = false
+                                closeSearchKeyboard(focusSearchButton = false)
                                 showDrawer = false
                             },
                         contentAlignment = Alignment.Center
@@ -5243,7 +5285,10 @@ fun MyLiveTV() {
 
             BackHandler(enabled = true) {
                 when {
-                    isSearchTypingMode -> isSearchTypingMode = false
+                    isSearchTypingMode -> {
+                        isSearchTypingMode = false
+                        keyboardController?.hide()
+                    }
                     showExitDialog -> showExitDialog = false
                     isReorderMode -> isReorderMode = false
                     channelToAddTo != null -> channelToAddTo = null
@@ -6738,7 +6783,6 @@ fun MyLiveTV() {
                 }
             }
 
-            // DIALOG CC / SUBTITLE — SATU OPTION SAHAJA (AUTO, OFF, BAHASA YANG ADA, INPUT URL, UPLOAD)
             if (showSubtitleDialog) {
                 Box(
                     modifier = Modifier
@@ -6799,7 +6843,6 @@ fun MyLiveTV() {
                         )
                     }
 
-                    // 1. Auto (terus tutup dialog)
                     AnimatedCcButton(
                         text = if (!subtitleDisabled && selectedSubtitleTrackId.isBlank()) {
                             "● Auto (Aktif)"
@@ -6811,7 +6854,6 @@ fun MyLiveTV() {
                         subtitleAuto()
                     }
 
-                    // 2. Off (terus tutup dialog)
                     AnimatedCcButton(
                         text = if (subtitleDisabled) "○ Off (Aktif)" else "○ Off",
                         accentColor = DangerRed
@@ -6819,7 +6861,6 @@ fun MyLiveTV() {
                         subtitleOff()
                     }
 
-                    // 3. Bahasa yang ada (terus tutup dialog bila dipilih)
                     Text(
                         text = "BAHASA YANG ADA",
                         color = Color(0xFF91A4C0),
@@ -6859,7 +6900,6 @@ fun MyLiveTV() {
 
                     HorizontalDivider(color = Color(0x33FFFFFF))
 
-                    // 4. Input URL (dialog hanya tutup selepas selesai guna URL)
                     OutlinedTextField(
                         value = newSubtitleUrl,
                         onValueChange = {
@@ -6888,7 +6928,6 @@ fun MyLiveTV() {
                         applyExternalSubtitle()
                     }
 
-                    // 5. Upload (dialog hanya tutup selepas selesai pilih & muat naik fail)
                     AnimatedCcButton(
                         text = "↑ UPLOAD (.SRT / .VTT)",
                         accentColor = FolderPurple
