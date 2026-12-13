@@ -54,6 +54,7 @@ import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
@@ -140,6 +141,60 @@ private val webOnlyChannels = setOf(
     "TVS",
     "Awesome TV"
 )
+
+// ========================================
+// ADBLOCKER - SENARAI DOMAIN IKLAN
+// ========================================
+
+private val adDomains = setOf(
+    "doubleclick.net",
+    "googlesyndication.com",
+    "googleadservices.com",
+    "adservice.google.com",
+    "googleads.g.doubleclick.net",
+    "adform.net",
+    "taboola.com",
+    "outbrain.com",
+    "criteo.com",
+    "pubmatic.com",
+    "openx.net",
+    "adnxs.com",
+    "adsrvr.org",
+    "smartadserver.com",
+    "yieldmo.com",
+    "media.net",
+    "popads.net",
+    "propellerads.com",
+    "exoclick.com",
+    "trafficjunky.net",
+    "popcash.net",
+    "adsterra.com",
+    "juicyads.com"
+)
+
+// SEMAK DOMAIN IKLAN
+private fun isAdUrl(url: String): Boolean {
+    return try {
+        val host = Uri.parse(url).host
+            ?.lowercase()
+            ?: return false
+
+        adDomains.any { domain ->
+            host == domain || host.endsWith(".$domain")
+        }
+    } catch (_: Exception) {
+        false
+    }
+}
+
+// RESPONS KOSONG UNTUK PERMINTAAN IKLAN
+private fun blockedAdResponse(): WebResourceResponse {
+    return WebResourceResponse(
+        "text/plain",
+        "UTF-8",
+        ByteArrayInputStream(ByteArray(0))
+    )
+}
 
 private fun cleanChannelName(name: String): String {
     return name.substringBefore(" [").trim()
@@ -239,8 +294,6 @@ private fun mergeChannels(playlist: List<Channel>): List<Channel> {
         }
 
         if (isWebOnly) {
-            // Paksa saluran ini menggunakan WebView.
-            // Abaikan pautan M3U jika ada dalam playlist.
             default.copy(
                 url = "",
                 userAgent = "",
@@ -527,6 +580,10 @@ private fun ChannelLogo(
     }
 }
 
+// ========================================
+// WEBVIEW DENGAN ADBLOCKER
+// ========================================
+
 @Composable
 private fun WebChannelView(
     url: String,
@@ -549,10 +606,14 @@ private fun WebChannelView(
                     databaseEnabled = true
                     mediaPlaybackRequiresUserGesture = false
                     loadsImagesAutomatically = true
-                    javaScriptCanOpenWindowsAutomatically = true
+
+                    // KURANGKAN POP-UP
+                    javaScriptCanOpenWindowsAutomatically = false
                     setSupportMultipleWindows(false)
+
                     mixedContentMode =
                         WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+
                     cacheMode = WebSettings.LOAD_DEFAULT
                     builtInZoomControls = false
                     displayZoomControls = false
@@ -561,6 +622,7 @@ private fun WebChannelView(
                 val webViewInstance = this
 
                 CookieManager.getInstance().setAcceptCookie(true)
+
                 CookieManager.getInstance().setAcceptThirdPartyCookies(
                     webViewInstance,
                     true
@@ -576,7 +638,17 @@ private fun WebChannelView(
                     ): WebResourceResponse? {
 
                         val target = request?.url?.toString() ?: ""
-                        val path = Uri.parse(target).path?.lowercase() ?: ""
+
+                        // SEKAT DOMAIN IKLAN
+                        if (isAdUrl(target)) {
+                            return blockedAdResponse()
+                        }
+
+                        // KESAN PAUTAN VIDEO
+                        val path = Uri.parse(target)
+                            .path
+                            ?.lowercase()
+                            ?: ""
 
                         if (
                             path.endsWith(".m3u8") ||
@@ -587,15 +659,24 @@ private fun WebChannelView(
                             }
                         }
 
-                        return super.shouldInterceptRequest(view, request)
+                        return super.shouldInterceptRequest(
+                            view,
+                            request
+                        )
                     }
 
                     override fun shouldOverrideUrlLoading(
                         view: WebView?,
                         request: WebResourceRequest?
                     ): Boolean {
+
                         val target =
                             request?.url?.toString() ?: return false
+
+                        // SEKAT REDIRECT KE DOMAIN IKLAN
+                        if (isAdUrl(target)) {
+                            return true
+                        }
 
                         return if (
                             target.startsWith("http://") ||
@@ -612,6 +693,7 @@ private fun WebChannelView(
                                 )
                             } catch (_: Exception) {
                             }
+
                             true
                         }
                     }
@@ -621,6 +703,7 @@ private fun WebChannelView(
                 loadUrl(url)
             }
         },
+
         update = { view ->
             onWebViewCreated(view)
 
@@ -770,7 +853,6 @@ fun MyLiveTV() {
         }
 
         if (useWebView && channel.pageUrl.isNotBlank()) {
-            // Tutup pemain ExoPlayer dan buka halaman WebView.
             closeWebPlayer()
             exoPlayer.pause()
             exoPlayer.clearMediaItems()
@@ -810,7 +892,6 @@ fun MyLiveTV() {
             }
 
         } else if (channel.pageUrl.isNotBlank()) {
-            // Saluran lain yang mempunyai pageUrl kekal menggunakan WebView.
             closeWebPlayer()
             exoPlayer.pause()
             exoPlayer.clearMediaItems()
