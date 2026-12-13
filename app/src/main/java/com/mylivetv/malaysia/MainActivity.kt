@@ -1,4 +1,3 @@
-
 package com.mylivetv.malaysia
 
 import android.content.Intent
@@ -48,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -58,6 +58,7 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.TrackSelectionDialogBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -346,7 +347,8 @@ private fun mergeChannels(playlist: List<Channel>): List<Channel> {
 
 private fun createChannelMediaSource(
     context: android.content.Context,
-    channel: Channel
+    channel: Channel,
+    subtitleUrl: String = ""
 ): androidx.media3.exoplayer.source.MediaSource {
 
     val selectedUserAgent =
@@ -379,7 +381,34 @@ private fun createChannelMediaSource(
         .apply {
             if (channel.url.substringBefore("?")
                     .endsWith(".m3u8", true)
-            ) setMimeType(MimeTypes.APPLICATION_M3U8)
+            ) {
+                setMimeType(MimeTypes.APPLICATION_M3U8)
+            }
+
+            if (subtitleUrl.isNotBlank()) {
+                val cleanUrl = subtitleUrl.substringBefore("?")
+                    .lowercase()
+
+                val subtitleMime = when {
+                    cleanUrl.endsWith(".srt") ->
+                        MimeTypes.APPLICATION_SUBRIP
+
+                    cleanUrl.endsWith(".vtt") ->
+                        MimeTypes.TEXT_VTT
+
+                    else -> MimeTypes.TEXT_VTT
+                }
+
+                val subtitle = MediaItem.SubtitleConfiguration
+                    .Builder(Uri.parse(subtitleUrl))
+                    .setMimeType(subtitleMime)
+                    .setLanguage("ms")
+                    .setLabel("Subtitle")
+                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                    .build()
+
+                setSubtitleConfigurations(listOf(subtitle))
+            }
         }
         .build()
 
@@ -468,7 +497,6 @@ private fun channelLogoUrl(name: String): String {
     val id = ids[name] ?: return ""
     return "https://drive.google.com/uc?export=download&id=$id"
 }
-
 private fun readSavedPlaylists(
     context: android.content.Context
 ): List<PlaylistSource> {
@@ -811,6 +839,12 @@ fun MyLiveTV() {
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var detectedStreamUrl by remember { mutableStateOf("") }
 
+    // STATE SUBTITLE / CAPTIONS
+    var showSubtitleDialog by remember { mutableStateOf(false) }
+    var newSubtitleUrl by remember { mutableStateOf("") }
+    var subtitleUrl by remember { mutableStateOf("") }
+    var subtitleMessage by remember { mutableStateOf("") }
+
     var showPlaylistMenu by remember { mutableStateOf(false) }
     var menuMinimized by remember { mutableStateOf(false) }
 
@@ -819,7 +853,6 @@ fun MyLiveTV() {
     var newPlaylistUrl by remember { mutableStateOf("") }
     var playlistMessage by remember { mutableStateOf("") }
 
-    // Simpan status kategori yang dibuka atau ditutup
     val expandedCategories = remember {
         mutableStateMapOf<String, Boolean>()
     }
@@ -862,6 +895,9 @@ fun MyLiveTV() {
         currentChannel = null
         fullscreen = false
         detectedStreamUrl = ""
+        subtitleUrl = ""
+        newSubtitleUrl = ""
+        subtitleMessage = ""
     }
 
     fun refreshPlaylist(source: PlaylistSource = activePlaylist) {
@@ -881,7 +917,6 @@ fun MyLiveTV() {
                     loadedChannels
                 }
 
-                // Tutup semula kategori apabila playlist bertukar
                 expandedCategories.clear()
 
                 loaded = true
@@ -964,10 +999,12 @@ fun MyLiveTV() {
 
     BackHandler(
         enabled = showAddDialog || showPlaylistMenu ||
-            webFullscreen || fullscreen || currentChannel != null
+            showSubtitleDialog || webFullscreen ||
+            fullscreen || currentChannel != null
     ) {
         when {
             showAddDialog -> showAddDialog = false
+            showSubtitleDialog -> showSubtitleDialog = false
             showPlaylistMenu -> showPlaylistMenu = false
             webFullscreen -> mainActivity?.hideWebCustomView()
             fullscreen -> fullscreen = false
@@ -984,6 +1021,9 @@ fun MyLiveTV() {
     fun playChannel(channel: Channel) {
         errorMessage = ""
         detectedStreamUrl = ""
+        subtitleUrl = ""
+        newSubtitleUrl = ""
+        subtitleMessage = ""
 
         val useWebView = webOnlyChannels.any {
             it.equals(channel.name, ignoreCase = true)
@@ -1027,7 +1067,179 @@ fun MyLiveTV() {
         }
     }
 
+    // KAWALAN SUBTITLE
+    fun subtitleOff() {
+        exoPlayer.trackSelectionParameters =
+            exoPlayer.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .build()
+
+        subtitleMessage = "Sari kata dimatikan."
+        showSubtitleDialog = false
+    }
+
+    fun subtitleAuto() {
+        exoPlayer.trackSelectionParameters =
+            exoPlayer.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .build()
+
+        subtitleMessage = "Sari kata automatik diaktifkan."
+        showSubtitleDialog = false
+    }
+
+    fun chooseSubtitleTrack() {
+        try {
+            TrackSelectionDialogBuilder(
+                context,
+                "Pilih Sari Kata",
+                exoPlayer,
+                C.TRACK_TYPE_TEXT
+            )
+                .setShowDisableOption(true)
+                .build()
+                .show()
+        } catch (e: Exception) {
+            subtitleMessage = "Tiada trek sari kata tersedia."
+        }
+    }
+
+    fun applyExternalSubtitle() {
+        val url = newSubtitleUrl.trim()
+        val channel = currentChannel
+
+        if (channel == null || channel.url.isBlank()) {
+            subtitleMessage =
+                "Sari kata URL hanya tersedia untuk saluran ExoPlayer."
+            return
+        }
+
+        if (!url.startsWith("https://", true) &&
+            !url.startsWith("http://", true)
+        ) {
+            subtitleMessage = "URL sari kata tidak sah."
+            return
+        }
+
+        val extension = url.substringBefore("?").lowercase()
+        if (!extension.endsWith(".srt") &&
+            !extension.endsWith(".vtt")
+        ) {
+            subtitleMessage = "Gunakan pautan fail .srt atau .vtt."
+            return
+        }
+
+        try {
+            val source = createChannelMediaSource(
+                context,
+                channel,
+                url
+            )
+
+            exoPlayer.pause()
+            exoPlayer.setMediaSource(source)
+            exoPlayer.prepare()
+            exoPlayer.play()
+
+            subtitleUrl = url
+            subtitleMessage = "Sari kata dimuatkan. Sila tunggu siaran dimainkan."
+            showSubtitleDialog = false
+
+        } catch (e: Exception) {
+            subtitleMessage =
+                "Gagal memuatkan sari kata: ${e.message}"
+        }
+    }
+
     MaterialTheme {
+                // DIALOG SUBTITLE / CAPTIONS
+        if (showSubtitleDialog) {
+            AlertDialog(
+                onDismissRequest = {
+                    showSubtitleDialog = false
+                },
+                title = {
+                    Text("Subtitle / Captions (CC)")
+                },
+                text = {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            "Pilih tetapan sari kata:",
+                            fontSize = 13.sp
+                        )
+
+                        OutlinedButton(
+                            onClick = { subtitleAuto() },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("AUTO – Sari kata terbina dalam")
+                        }
+
+                        OutlinedButton(
+                            onClick = { chooseSubtitleTrack() },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("PILIH TRACK SARI KATA")
+                        }
+
+                        OutlinedButton(
+                            onClick = { subtitleOff() },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("OFF – Tutup sari kata")
+                        }
+
+                        HorizontalDivider()
+
+                        Text(
+                            "ATAU MASUKKAN URL SARI KATA",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        OutlinedTextField(
+                            value = newSubtitleUrl,
+                            onValueChange = {
+                                newSubtitleUrl = it
+                            },
+                            label = { Text("URL .SRT / .VTT") },
+                            placeholder = {
+                                Text("https://contoh.com/subtitle.vtt")
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 2
+                        )
+
+                        if (subtitleMessage.isNotBlank()) {
+                            Text(
+                                subtitleMessage,
+                                color = Color(0xFFFF8585),
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = { applyExternalSubtitle() }
+                    ) {
+                        Text("GUNA URL")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { showSubtitleDialog = false }
+                    ) {
+                        Text("TUTUP")
+                    }
+                }
+            )
+        }
+
         if (showAddDialog) {
             AlertDialog(
                 onDismissRequest = { showAddDialog = false },
@@ -1166,7 +1378,6 @@ fun MyLiveTV() {
                         }
                     }
 
-                    // NAVIGASI UTAMA DISEMBUNYIKAN APABILA MINIMIZE
                     if (!menuMinimized) {
                         Spacer(Modifier.height(18.dp))
 
@@ -1209,7 +1420,6 @@ fun MyLiveTV() {
 
                     Spacer(Modifier.height(14.dp))
 
-                    // PAPARAN SALURAN
                     if (!showPlaylistMenu) {
                         Text(
                             activePlaylist.name.uppercase(),
@@ -1220,7 +1430,6 @@ fun MyLiveTV() {
 
                         Spacer(Modifier.height(8.dp))
 
-                        // KUMPULKAN SALURAN MENGIKUT KATEGORI
                         val groupedChannels = channels
                             .groupBy {
                                 it.category.ifBlank { "Lain-lain" }
@@ -1232,7 +1441,6 @@ fun MyLiveTV() {
                         ) {
                             groupedChannels.forEach { (category, categoryChannels) ->
 
-                                // TAJUK KATEGORI
                                 item(key = "category-$category") {
                                     Row(
                                         Modifier.fillMaxWidth()
@@ -1294,7 +1502,6 @@ fun MyLiveTV() {
                                     }
                                 }
 
-                                // SENARAI SALURAN DALAM KATEGORI
                                 if (expandedCategories[category] == true) {
                                     categoryChannels.forEachIndexed { index, channel ->
 
@@ -1396,7 +1603,6 @@ fun MyLiveTV() {
                                 .padding(top = 8.dp)
                         )
                     } else {
-                        // PENGURUSAN PLAYLIST
                         Column(
                             Modifier.weight(1f).verticalScroll(
                                 rememberScrollState()
@@ -1569,6 +1775,31 @@ fun MyLiveTV() {
 
                                 if (currentChannel != null) {
                                     Spacer(Modifier.width(10.dp))
+
+                                    // BUTANG CC
+                                    Button(
+                                        onClick = {
+                                            if (webPageUrl.isNotBlank()) {
+                                                subtitleMessage =
+                                                    "Sari kata WebView dikawal oleh laman web."
+                                                showSubtitleDialog = true
+                                            } else {
+                                                subtitleMessage = ""
+                                                showSubtitleDialog = true
+                                            }
+                                        },
+                                        contentPadding = PaddingValues(
+                                            horizontal = 12.dp,
+                                            vertical = 8.dp
+                                        ),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Color(0xFF17617D)
+                                        )
+                                    ) {
+                                        Text("CC", fontSize = 12.sp)
+                                    }
+
+                                    Spacer(Modifier.width(8.dp))
 
                                     Button(
                                         onClick = {
