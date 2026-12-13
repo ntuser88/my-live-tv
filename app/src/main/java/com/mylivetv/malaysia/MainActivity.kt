@@ -37,6 +37,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
@@ -55,6 +57,13 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -1201,7 +1210,7 @@ fun MyLiveTV() {
         }
     }
 
-    // Auto-hide kawalan atas selepas 4 saat dalam mod skrin penuh
+    // Auto-hide kawalan atas selepas 4 saat dalam mod skrin penuh / landskap
     LaunchedEffect(showOverlayControls, showDrawer, currentChannel) {
         if (showOverlayControls && !showDrawer && currentChannel != null) {
             delay(4000)
@@ -1508,17 +1517,36 @@ fun MyLiveTV() {
         }
     }
 
-    // Komponen Pemain Video
+    // Komponen Pemain Video (Sentuhan & D-Pad TV terus memunculkan menu)
     @Composable
     fun VideoPlayerSurface(modifier: Modifier) {
         Box(
             modifier = modifier
                 .background(Color.Black)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {
-                    showOverlayControls = !showOverlayControls
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(
+                            requireUnconsumed = false,
+                            pass = PointerEventPass.Initial
+                        )
+                        showOverlayControls = true
+                    }
+                }
+                .onPreviewKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyDown && !showDrawer) {
+                        when (event.key) {
+                            Key.DirectionLeft, Key.Menu -> {
+                                showDrawer = true
+                                showOverlayControls = true
+                                true
+                            }
+                            Key.DirectionCenter, Key.Enter -> {
+                                showOverlayControls = true
+                                false
+                            }
+                            else -> false
+                        }
+                    } else false
                 },
             contentAlignment = Alignment.Center
         ) {
@@ -1940,6 +1968,12 @@ fun MyLiveTV() {
                 .background(DarkBg)
         ) {
             val isPortrait = maxHeight > maxWidth
+
+            LaunchedEffect(isPortrait) {
+                if (!isPortrait) {
+                    showOverlayControls = true
+                }
+            }
 
             BackHandler(
                 enabled = showAddDialog || showSubtitleDialog ||
