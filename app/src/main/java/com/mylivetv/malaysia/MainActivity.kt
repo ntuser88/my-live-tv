@@ -1,5 +1,6 @@
 package com.mylivetv.malaysia
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -42,6 +43,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -72,7 +74,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -87,6 +88,8 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -116,6 +119,7 @@ import androidx.media3.exoplayer.drm.FrameworkMediaDrm
 import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -153,6 +157,44 @@ private val SelectedChannelBg = Color(0xFF123B55)
 private val SelectedChannelBorder = Color(0xFF19C8F5)
 private val FocusChannelBg = Color(0xFF1E789C)
 private val FocusChannelBorder = Color(0xFFB8F2FF)
+
+@Composable
+private fun Modifier.settingNavHighlight(
+    scrollState: ScrollState,
+    coroutineScope: CoroutineScope,
+    idleBg: Color,
+    idleBorder: Color,
+    shape: RoundedCornerShape = RoundedCornerShape(12.dp),
+    focusedBg: Color = FocusChannelBg,
+    focusedBorder: Color = FocusChannelBorder
+): Modifier {
+    var focused by remember { mutableStateOf(false) }
+    var posY by remember { mutableFloatStateOf(0f) }
+
+    return this
+        .onGloballyPositioned { coords ->
+            posY = coords.positionInParent().y
+        }
+        .onFocusChanged { state ->
+            focused = state.isFocused
+            if (state.isFocused) {
+                coroutineScope.launch {
+                    val target = (posY - 90f).toInt().coerceAtLeast(0)
+                    scrollState.animateScrollTo(target)
+                }
+            }
+        }
+        .background(
+            color = if (focused) focusedBg else idleBg,
+            shape = shape
+        )
+        .border(
+            width = if (focused) 2.dp else 1.dp,
+            color = if (focused) focusedBorder else idleBorder,
+            shape = shape
+        )
+        .focusable()
+}
 
 data class Channel(
     val name: String,
@@ -2623,8 +2665,38 @@ fun MyLiveTV() {
         mainActivity?.finishAffinity() ?: mainActivity?.finish()
     }
 
+    fun saveExportDirectToStorage(fileName: String, contentToWrite: String) {
+        scope.launch {
+            try {
+                val savedPath = withContext(Dispatchers.IO) {
+                    val publicDownloads = Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_DOWNLOADS
+                    )
+                    val targetDir = if (
+                        publicDownloads != null &&
+                        (publicDownloads.exists() || publicDownloads.mkdirs())
+                    ) {
+                        publicDownloads
+                    } else {
+                        context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                            ?: context.filesDir
+                    }
+                    if (!targetDir.exists()) targetDir.mkdirs()
+                    val outFile = File(targetDir, fileName)
+                    outFile.writeText(contentToWrite, Charsets.UTF_8)
+                    outFile.absolutePath
+                }
+                pendingExportContent = ""
+                toastMessage = "✓ Disimpan ke $savedPath"
+            } catch (e: Exception) {
+                errorMessage = "Gagal export fail: ${e.message}"
+                errorDiagnosticDetail = buildErrorDiagnosticReport(null, errorMessage)
+            }
+        }
+    }
+
     val exportFileLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("*/*")
+        contract = ActivityResultContracts.CreateDocument("application/x-mpegurl")
     ) { uri: Uri? ->
         val contentToWrite = pendingExportContent
         val fileName = pendingExportFileName
@@ -2641,6 +2713,8 @@ fun MyLiveTV() {
                     } ?: throw Exception("Tidak dapat membuka storan sasaran.")
                 }
                 toastMessage = "✓ Berjaya export $fileName"
+            } catch (_: ActivityNotFoundException) {
+                saveExportDirectToStorage(fileName, contentToWrite)
             } catch (e: Exception) {
                 errorMessage = "Gagal export playlist: ${e.message}"
                 errorDiagnosticDetail = buildErrorDiagnosticReport(null, errorMessage)
@@ -2663,24 +2737,10 @@ fun MyLiveTV() {
 
         try {
             exportFileLauncher.launch(fileName)
+        } catch (_: ActivityNotFoundException) {
+            saveExportDirectToStorage(fileName, m3uText)
         } catch (_: Exception) {
-            scope.launch {
-                try {
-                    val savedPath = withContext(Dispatchers.IO) {
-                        val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-                            ?: context.filesDir
-                        if (!dir.exists()) dir.mkdirs()
-                        val outFile = File(dir, fileName)
-                        outFile.writeText(m3uText, Charsets.UTF_8)
-                        outFile.absolutePath
-                    }
-                    pendingExportContent = ""
-                    toastMessage = "✓ Disimpan ke $savedPath"
-                } catch (e: Exception) {
-                    errorMessage = "Gagal export fail: ${e.message}"
-                    errorDiagnosticDetail = buildErrorDiagnosticReport(null, errorMessage)
-                }
-            }
+            saveExportDirectToStorage(fileName, m3uText)
         }
     }
 
@@ -3669,24 +3729,28 @@ fun MyLiveTV() {
     }
 
     @Composable
-    fun PlaylistManageCard(source: PlaylistSource, insideFolder: Boolean = false) {
+    fun PlaylistManageCard(
+        source: PlaylistSource,
+        scrollState: ScrollState,
+        insideFolder: Boolean = false
+    ) {
         val active = !showFavorites && activeFolderId == null && activePlaylist.id == source.id
         val isLocal = source.url.startsWith("local://")
+        var exportMiniFocused by remember(source.id) { mutableStateOf(false) }
+        var editMiniFocused by remember(source.id) { mutableStateOf(false) }
+        var delMiniFocused by remember(source.id) { mutableStateOf(false) }
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = if (insideFolder) 12.dp else 0.dp)
-                .background(
-                    if (active) SelectedChannelBg else CardBg,
-                    RoundedCornerShape(12.dp)
+                .settingNavHighlight(
+                    scrollState = scrollState,
+                    coroutineScope = scope,
+                    idleBg = if (active) SelectedChannelBg else CardBg,
+                    idleBorder = if (active) Accent else Color(0x22FFFFFF),
+                    shape = RoundedCornerShape(12.dp)
                 )
-                .border(
-                    1.dp,
-                    if (active) Accent else Color(0x22FFFFFF),
-                    RoundedCornerShape(12.dp)
-                )
-                .focusable()
                 .clickable { selectPlaylist(source) }
                 .padding(10.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -3720,8 +3784,16 @@ fun MyLiveTV() {
 
             Box(
                 modifier = Modifier
-                    .background(Color(0xFF0E3D36), RoundedCornerShape(6.dp))
-                    .border(1.dp, Color(0x4465E6A5), RoundedCornerShape(6.dp))
+                    .background(
+                        if (exportMiniFocused) FocusChannelBg else Color(0xFF0E3D36),
+                        RoundedCornerShape(6.dp)
+                    )
+                    .border(
+                        if (exportMiniFocused) 1.5.dp else 1.dp,
+                        if (exportMiniFocused) FocusChannelBorder else Color(0x4465E6A5),
+                        RoundedCornerShape(6.dp)
+                    )
+                    .onFocusChanged { exportMiniFocused = it.isFocused }
                     .focusable()
                     .clickable { exportPlaylistSource(source) }
                     .padding(horizontal = 7.dp, vertical = 4.dp)
@@ -3733,8 +3805,16 @@ fun MyLiveTV() {
 
             Box(
                 modifier = Modifier
-                    .background(Color(0xFF1E2E47), RoundedCornerShape(6.dp))
-                    .border(1.dp, Color(0x4419C8F5), RoundedCornerShape(6.dp))
+                    .background(
+                        if (editMiniFocused) FocusChannelBg else Color(0xFF1E2E47),
+                        RoundedCornerShape(6.dp)
+                    )
+                    .border(
+                        if (editMiniFocused) 1.5.dp else 1.dp,
+                        if (editMiniFocused) FocusChannelBorder else Color(0x4419C8F5),
+                        RoundedCornerShape(6.dp)
+                    )
+                    .onFocusChanged { editMiniFocused = it.isFocused }
                     .focusable()
                     .clickable {
                         editPlaylistName = source.name
@@ -3753,8 +3833,16 @@ fun MyLiveTV() {
 
                 Box(
                     modifier = Modifier
-                        .background(Color(0xFF331820), RoundedCornerShape(6.dp))
-                        .border(1.dp, Color(0x44FF8585), RoundedCornerShape(6.dp))
+                        .background(
+                            if (delMiniFocused) Color(0x66FF8585) else Color(0xFF331820),
+                            RoundedCornerShape(6.dp)
+                        )
+                        .border(
+                            if (delMiniFocused) 1.5.dp else 1.dp,
+                            if (delMiniFocused) FocusChannelBorder else Color(0x44FF8585),
+                            RoundedCornerShape(6.dp)
+                        )
+                        .onFocusChanged { delMiniFocused = it.isFocused }
                         .focusable()
                         .clickable { deletePlaylist(source) }
                         .padding(horizontal = 7.dp, vertical = 4.dp)
@@ -3925,8 +4013,8 @@ fun MyLiveTV() {
                             shape = RoundedCornerShape(10.dp)
                         )
                         .border(
-                            width = 1.dp,
-                            color = if (tvFocused || !showPlaylistMenu) Accent else Color(0x44FFFFFF),
+                            width = if (tvFocused) 1.5.dp else 1.dp,
+                            color = if (tvFocused) FocusChannelBorder else if (!showPlaylistMenu) Accent else Color(0x44FFFFFF),
                             shape = RoundedCornerShape(10.dp)
                         )
                         .focusRequester(tvTabFocusRequester)
@@ -3961,7 +4049,7 @@ fun MyLiveTV() {
                             shape = RoundedCornerShape(10.dp)
                         )
                         .border(
-                            width = 1.dp,
+                            width = if (offFocused) 1.5.dp else 1.dp,
                             color = when {
                                 offFocused -> FocusChannelBorder
                                 autoSkipError -> Color(0xFF65E6A5)
@@ -4013,8 +4101,8 @@ fun MyLiveTV() {
                             shape = RoundedCornerShape(10.dp)
                         )
                         .border(
-                            width = 1.dp,
-                            color = if (refreshFocused) Accent else Color(0x44FFFFFF),
+                            width = if (refreshFocused) 1.5.dp else 1.dp,
+                            color = if (refreshFocused) FocusChannelBorder else Color(0x44FFFFFF),
                             shape = RoundedCornerShape(10.dp)
                         )
                         .onFocusChanged { refreshFocused = it.isFocused }
@@ -4046,7 +4134,7 @@ fun MyLiveTV() {
                             shape = RoundedCornerShape(10.dp)
                         )
                         .border(
-                            width = 1.dp,
+                            width = if (reorderFocused) 1.5.dp else 1.dp,
                             color = when {
                                 reorderFocused -> FocusChannelBorder
                                 isReorderMode -> FavoriteGold
@@ -4306,8 +4394,8 @@ fun MyLiveTV() {
                             shape = RoundedCornerShape(10.dp)
                         )
                         .border(
-                            width = 1.dp,
-                            color = if (settingFocused || showPlaylistMenu) Accent else Color(0x44FFFFFF),
+                            width = if (settingFocused) 1.5.dp else 1.dp,
+                            color = if (settingFocused) FocusChannelBorder else if (showPlaylistMenu) Accent else Color(0x44FFFFFF),
                             shape = RoundedCornerShape(10.dp)
                         )
                         .onFocusChanged { settingFocused = it.isFocused }
@@ -4390,7 +4478,7 @@ fun MyLiveTV() {
                                                 shape = RoundedCornerShape(8.dp)
                                             )
                                             .border(
-                                                width = if (isReorderMode || active) 1.5.dp else 1.dp,
+                                                width = if (focused || isReorderMode || active) 1.5.dp else 1.dp,
                                                 color = when {
                                                     focused -> FocusChannelBorder
                                                     isReorderMode -> FavoriteGold
@@ -4468,7 +4556,7 @@ fun MyLiveTV() {
                                                     shape = RoundedCornerShape(8.dp)
                                                 )
                                                 .border(
-                                                    width = if (isReorderMode || isFolderSelected) 1.5.dp else 1.dp,
+                                                    width = if (focused || isReorderMode || isFolderSelected) 1.5.dp else 1.dp,
                                                     color = when {
                                                         focused -> FocusChannelBorder
                                                         isReorderMode -> FolderPurple
@@ -4542,7 +4630,7 @@ fun MyLiveTV() {
                                                         shape = RoundedCornerShape(8.dp)
                                                     )
                                                     .border(
-                                                        width = 1.dp,
+                                                        width = if (focused) 1.5.dp else 1.dp,
                                                         color = when {
                                                             focused -> FocusChannelBorder
                                                             active -> Color(0xFF65E6A5)
@@ -4594,7 +4682,7 @@ fun MyLiveTV() {
                                                     shape = RoundedCornerShape(8.dp)
                                                 )
                                                 .border(
-                                                    width = if (isReorderMode || active) 1.5.dp else 1.dp,
+                                                    width = if (focused || isReorderMode || active) 1.5.dp else 1.dp,
                                                     color = when {
                                                         focused -> FocusChannelBorder
                                                         isReorderMode -> Color(0xFF65E6A5)
@@ -4706,8 +4794,8 @@ fun MyLiveTV() {
                                     shape = RoundedCornerShape(20.dp)
                                 )
                                 .border(
-                                    width = 1.dp,
-                                    color = if (active || focused) Accent else Color(0x33FFFFFF),
+                                    width = if (focused) 1.5.dp else 1.dp,
+                                    color = if (focused) FocusChannelBorder else if (active) Accent else Color(0x33FFFFFF),
                                     shape = RoundedCornerShape(20.dp)
                                 )
                                 .onFocusChanged { focused = it.isFocused }
@@ -5083,19 +5171,18 @@ fun MyLiveTV() {
                         .verticalScroll(settingsScrollState),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    var favExportFocused by remember { mutableStateOf(false) }
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(
-                                if (showFavorites) Color(0xFF42310E) else CardBg,
-                                RoundedCornerShape(12.dp)
+                            .settingNavHighlight(
+                                scrollState = settingsScrollState,
+                                coroutineScope = scope,
+                                idleBg = if (showFavorites) Color(0xFF42310E) else CardBg,
+                                idleBorder = if (showFavorites) FavoriteGold else FavoriteGold.copy(alpha = 0.35f),
+                                shape = RoundedCornerShape(12.dp)
                             )
-                            .border(
-                                1.dp,
-                                if (showFavorites) FavoriteGold else FavoriteGold.copy(alpha = 0.35f),
-                                RoundedCornerShape(12.dp)
-                            )
-                            .focusable()
                             .clickable {
                                 showFavorites = true
                                 saveShowFavorites(context, true)
@@ -5124,8 +5211,16 @@ fun MyLiveTV() {
 
                         Box(
                             modifier = Modifier
-                                .background(Color(0x33FFC266), RoundedCornerShape(6.dp))
-                                .border(1.dp, FavoriteGold.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                                .background(
+                                    if (favExportFocused) FocusChannelBg else Color(0x33FFC266),
+                                    RoundedCornerShape(6.dp)
+                                )
+                                .border(
+                                    if (favExportFocused) 1.5.dp else 1.dp,
+                                    if (favExportFocused) FocusChannelBorder else FavoriteGold.copy(alpha = 0.6f),
+                                    RoundedCornerShape(6.dp)
+                                )
+                                .onFocusChanged { favExportFocused = it.isFocused }
                                 .focusable()
                                 .clickable { exportFavoritePlaylist() }
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
@@ -5147,13 +5242,20 @@ fun MyLiveTV() {
                             val folderPlaylists = playlists.filter { it.folderId == folder.id }
                             val savedChCount = folderChannels[folder.id]?.size ?: 0
                             val isExpanded = folder.id in expandedFolderIds
+                            var fExportFocused by remember(folder.id) { mutableStateOf(false) }
+                            var fEditFocused by remember(folder.id) { mutableStateOf(false) }
+                            var fDelFocused by remember(folder.id) { mutableStateOf(false) }
 
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(Color(0xFF1B1836), RoundedCornerShape(12.dp))
-                                    .border(1.dp, FolderPurple.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
-                                    .focusable()
+                                    .settingNavHighlight(
+                                        scrollState = settingsScrollState,
+                                        coroutineScope = scope,
+                                        idleBg = Color(0xFF1B1836),
+                                        idleBorder = FolderPurple.copy(alpha = 0.5f),
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
                                     .clickable {
                                         expandedFolderIds = if (isExpanded) {
                                             expandedFolderIds - folder.id
@@ -5188,8 +5290,16 @@ fun MyLiveTV() {
 
                                 Box(
                                     modifier = Modifier
-                                        .background(Color(0x33B794F6), RoundedCornerShape(6.dp))
-                                        .border(1.dp, FolderPurple.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                                        .background(
+                                            if (fExportFocused) FocusChannelBg else Color(0x33B794F6),
+                                            RoundedCornerShape(6.dp)
+                                        )
+                                        .border(
+                                            if (fExportFocused) 1.5.dp else 1.dp,
+                                            if (fExportFocused) FocusChannelBorder else FolderPurple.copy(alpha = 0.5f),
+                                            RoundedCornerShape(6.dp)
+                                        )
+                                        .onFocusChanged { fExportFocused = it.isFocused }
                                         .focusable()
                                         .clickable { exportFolderChannels(folder) }
                                         .padding(horizontal = 7.dp, vertical = 4.dp)
@@ -5201,8 +5311,16 @@ fun MyLiveTV() {
 
                                 Box(
                                     modifier = Modifier
-                                        .background(Color(0xFF1E2E47), RoundedCornerShape(6.dp))
-                                        .border(1.dp, Color(0x4419C8F5), RoundedCornerShape(6.dp))
+                                        .background(
+                                            if (fEditFocused) FocusChannelBg else Color(0xFF1E2E47),
+                                            RoundedCornerShape(6.dp)
+                                        )
+                                        .border(
+                                            if (fEditFocused) 1.5.dp else 1.dp,
+                                            if (fEditFocused) FocusChannelBorder else Color(0x4419C8F5),
+                                            RoundedCornerShape(6.dp)
+                                        )
+                                        .onFocusChanged { fEditFocused = it.isFocused }
                                         .focusable()
                                         .clickable {
                                             editFolderName = folder.name
@@ -5218,8 +5336,16 @@ fun MyLiveTV() {
 
                                 Box(
                                     modifier = Modifier
-                                        .background(Color(0xFF331820), RoundedCornerShape(6.dp))
-                                        .border(1.dp, Color(0x44FF8585), RoundedCornerShape(6.dp))
+                                        .background(
+                                            if (fDelFocused) Color(0x66FF8585) else Color(0xFF331820),
+                                            RoundedCornerShape(6.dp)
+                                        )
+                                        .border(
+                                            if (fDelFocused) 1.5.dp else 1.dp,
+                                            if (fDelFocused) FocusChannelBorder else Color(0x44FF8585),
+                                            RoundedCornerShape(6.dp)
+                                        )
+                                        .onFocusChanged { fDelFocused = it.isFocused }
                                         .focusable()
                                         .clickable { deleteFolder(folder) }
                                         .padding(horizontal = 7.dp, vertical = 4.dp)
@@ -5233,9 +5359,13 @@ fun MyLiveTV() {
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(start = 12.dp)
-                                        .background(Color(0xFF281F4D), RoundedCornerShape(10.dp))
-                                        .border(1.dp, FolderPurple.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
-                                        .focusable()
+                                        .settingNavHighlight(
+                                            scrollState = settingsScrollState,
+                                            coroutineScope = scope,
+                                            idleBg = Color(0xFF281F4D),
+                                            idleBorder = FolderPurple.copy(alpha = 0.6f),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
                                         .clickable { openFolderChannels(folder) }
                                         .padding(horizontal = 10.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -5252,7 +5382,11 @@ fun MyLiveTV() {
 
                                 if (folderPlaylists.isNotEmpty()) {
                                     folderPlaylists.forEach { source ->
-                                        PlaylistManageCard(source = source, insideFolder = true)
+                                        PlaylistManageCard(
+                                            source = source,
+                                            scrollState = settingsScrollState,
+                                            insideFolder = true
+                                        )
                                     }
                                 }
                             }
@@ -5271,81 +5405,77 @@ fun MyLiveTV() {
                         }
 
                         ungroupedPlaylists.forEach { source ->
-                            PlaylistManageCard(source = source, insideFolder = false)
+                            PlaylistManageCard(
+                                source = source,
+                                scrollState = settingsScrollState,
+                                insideFolder = false
+                            )
                         }
                     }
 
                     Spacer(Modifier.height(4.dp))
 
-                    Button(
-                        onClick = {
+                    val actionButtons = listOf(
+                        Triple("📁 + BUAT FOLDER BARU", Color(0xFF4A3285)) {
                             folderMessage = ""
                             newFolderName = ""
                             showCreateFolderDialog = true
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF4A3285)
-                        ),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text("📁 + BUAT FOLDER BARU", fontSize = 11.sp)
-                    }
-
-                    Button(
-                        onClick = {
+                        Triple("+ TAMBAH URL / DRIVE M3U", Color(0xFF087B59)) {
                             playlistMessage = ""
                             newPlaylistName = ""
                             newPlaylistUrl = ""
                             newPlaylistFolderId = ""
                             showAddDialog = true
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF087B59)
-                        ),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text("+ TAMBAH URL / DRIVE M3U", fontSize = 11.sp)
-                    }
-
-                    Button(
-                        onClick = {
+                        Triple("↑ UPLOAD FAIL M3U", Color(0xFF17617D)) {
                             filePickerLauncher.launch(arrayOf("*/*"))
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF17617D)
-                        ),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text("↑ UPLOAD FAIL M3U", fontSize = 11.sp)
-                    }
-
-                    Button(
-                        onClick = {
+                        Triple("↓ EXPORT PLAYLIST / FAVORITE", Color(0xFF2B4C7E)) {
                             showExportDialog = true
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF2B4C7E)
-                        ),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text("↓ EXPORT PLAYLIST / FAVORITE", fontSize = 11.sp)
-                    }
-
-                    Button(
-                        onClick = {
+                        Triple("⏻ KELUAR APLIKASI (EXIT)", Color(0xFF7A1C24)) {
                             showExitDialog = true
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF7A1C24)
-                        ),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text("⏻ KELUAR APLIKASI (EXIT)", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    )
+
+                    actionButtons.forEach { (btnLabel, btnColor, btnAction) ->
+                        var btnFocused by remember(btnLabel) { mutableStateOf(false) }
+                        var btnY by remember(btnLabel) { mutableFloatStateOf(0f) }
+
+                        Button(
+                            onClick = btnAction,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onGloballyPositioned { coords ->
+                                    btnY = coords.positionInParent().y
+                                }
+                                .onFocusChanged { state ->
+                                    btnFocused = state.isFocused
+                                    if (state.isFocused) {
+                                        scope.launch {
+                                            settingsScrollState.animateScrollTo(
+                                                (btnY - 90f).toInt().coerceAtLeast(0)
+                                            )
+                                        }
+                                    }
+                                }
+                                .border(
+                                    width = if (btnFocused) 2.dp else 0.dp,
+                                    color = if (btnFocused) FocusChannelBorder else Color.Transparent,
+                                    shape = RoundedCornerShape(10.dp)
+                                ),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (btnFocused) FocusChannelBg else btnColor
+                            ),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = btnLabel,
+                                fontSize = 11.sp,
+                                fontWeight = if (btnFocused) FontWeight.ExtraBold else FontWeight.Bold
+                            )
+                        }
                     }
 
                     Spacer(Modifier.height(8.dp))
@@ -7058,47 +7188,41 @@ fun MyLiveTV() {
 
                     if (availableSubtitleTracks.isEmpty()) {
                         Text(
-                            text = "Tiada bahasa sari kata dikesan.",
+                            text = if (activeSubtitleUri != null) {
+                                "Sari kata luaran dimuatkan: ${getFileNameFromUri(context, activeSubtitleUri!!)}"
+                            } else {
+                                "Tiada trek sari kata dalam strim ini. Muat naik fail .srt/.vtt atau masukkan URL."
+                            },
                             color = Color(0xFF8B9BB3),
                             fontSize = 10.sp
                         )
                     } else {
-                        Column(
-                            modifier = Modifier
-                                .heightIn(max = 120.dp)
-                                .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            availableSubtitleTracks.forEach { trackOption ->
-                                val isSelected = !subtitleDisabled &&
-                                    selectedSubtitleTrackId == trackOption.id
-                                AnimatedCcButton(
-                                    text = if (isSelected) {
-                                        "✓ ${trackOption.label}"
-                                    } else {
-                                        "▸ ${trackOption.label}"
-                                    },
-                                    accentColor = if (isSelected) Color(0xFF65E6A5) else Accent
-                                ) {
-                                    selectSubtitleTrack(trackOption)
-                                }
+                        availableSubtitleTracks.forEach { option ->
+                            val isSelected = !subtitleDisabled && selectedSubtitleTrackId == option.id
+                            AnimatedCcButton(
+                                text = if (isSelected) "✓ ${option.label}" else "💬 ${option.label}",
+                                accentColor = if (isSelected) Color(0xFF65E6A5) else Accent
+                            ) {
+                                selectSubtitleTrack(option)
                             }
                         }
                     }
 
-                    HorizontalDivider(color = Color(0x33FFFFFF))
+                    AnimatedCcButton(
+                        text = "📂 Pilih Fail (.srt / .vtt)",
+                        accentColor = FolderPurple
+                    ) {
+                        subtitleFilePickerLauncher.launch(arrayOf("*/*"))
+                    }
 
                     OutlinedTextField(
                         value = newSubtitleUrl,
-                        onValueChange = {
-                            newSubtitleUrl = it
-                            if (subtitleMessage.isNotBlank()) subtitleMessage = ""
-                        },
+                        onValueChange = { newSubtitleUrl = it },
                         placeholder = {
                             Text(
-                                "Input URL (.srt / .vtt)",
-                                fontSize = 10.sp,
-                                color = Color(0xFF8B9BB3)
+                                "URL sari kata (.srt / .vtt)",
+                                fontSize = 11.sp,
+                                color = Color(0xFF5D708A)
                             )
                         },
                         singleLine = true,
@@ -7106,29 +7230,30 @@ fun MyLiveTV() {
                             color = Color.White,
                             fontSize = 11.sp
                         ),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = Accent,
+                            unfocusedBorderColor = Color(0x558B9BB3),
+                            cursorColor = Accent
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     )
-
-                    AnimatedCcButton(
-                        text = "✓ INPUT URL",
-                        accentColor = Color(0xFF65E6A5)
-                    ) {
-                        applyExternalSubtitle()
-                    }
-
-                    AnimatedCcButton(
-                        text = "↑ UPLOAD (.SRT / .VTT)",
-                        accentColor = FolderPurple
-                    ) {
-                        subtitleFilePickerLauncher.launch(arrayOf("*/*"))
-                    }
 
                     if (subtitleMessage.isNotBlank()) {
                         Text(
                             subtitleMessage,
-                            color = FavoriteGold,
+                            color = DangerRed,
                             fontSize = 10.sp
                         )
+                    }
+
+                    AnimatedCcButton(
+                        text = "✓ Muat URL Sari Kata",
+                        accentColor = Color(0xFF65E6A5)
+                    ) {
+                        applyExternalSubtitle()
                     }
                 }
             }
