@@ -220,6 +220,8 @@ private fun detectChannelCategory(
 }
 
 // PARSER M3U + PENGESANAN DRM
+// Hanya mengesan metadata DRM.
+// Nilai license_key tidak disimpan atau digunakan.
 private fun parseM3U(content: String): List<Channel> {
     val result = mutableListOf<Channel>()
 
@@ -228,6 +230,7 @@ private fun parseM3U(content: String): List<Channel> {
     var userAgent = ""
     var referrer = ""
     var drmType = ""
+    var hasLicenseKey = false
 
     content.lineSequence().forEach { raw ->
         val line = raw.trim()
@@ -244,15 +247,23 @@ private fun parseM3U(content: String): List<Channel> {
 
                 when {
                     key.endsWith("license_type") -> {
-                        drmType = value.ifBlank {
-                            "DRM (lesen diperlukan)"
+                        drmType = when (value.lowercase()) {
+                            "org.w3.clearkey" -> "ClearKey"
+                            "com.widevine.alpha" -> "Widevine"
+                            "clearkey" -> "ClearKey"
+                            "widevine" -> "Widevine"
+                            else -> value.ifBlank {
+                                "DRM tidak diketahui"
+                            }
                         }
                     }
 
                     key.endsWith("license_key") -> {
-                        // Nilai lesen tidak disimpan.
+                        // Jangan simpan nilai kunci.
+                        hasLicenseKey = value.isNotBlank()
+
                         if (drmType.isBlank()) {
-                            drmType = "DRM (lesen diperlukan)"
+                            drmType = "DRM tidak dikenal pasti"
                         }
                     }
                 }
@@ -286,6 +297,19 @@ private fun parseM3U(content: String): List<Channel> {
              line.startsWith("https://", true)) &&
                 name.isNotBlank() -> {
 
+                val finalDrmType = when {
+                    drmType.isNotBlank() && hasLicenseKey ->
+                        "$drmType (lesen dikesan)"
+
+                    drmType.isNotBlank() ->
+                        "$drmType (lesen diperlukan)"
+
+                    hasLicenseKey ->
+                        "DRM (lesen dikesan)"
+
+                    else -> ""
+                }
+
                 result.add(
                     Channel(
                         name = name,
@@ -296,7 +320,7 @@ private fun parseM3U(content: String): List<Channel> {
                         url = line,
                         userAgent = userAgent,
                         referrer = referrer,
-                        drmType = drmType
+                        drmType = finalDrmType
                     )
                 )
 
@@ -305,6 +329,7 @@ private fun parseM3U(content: String): List<Channel> {
                 userAgent = ""
                 referrer = ""
                 drmType = ""
+                hasLicenseKey = false
             }
         }
     }
@@ -1068,7 +1093,7 @@ fun MyLiveTV() {
         newSubtitleUrl = ""
         subtitleMessage = ""
 
-        // Semak DRM sebelum memainkan saluran.
+        // Saluran yang mempunyai metadata DRM memerlukan lesen rasmi.
         if (channel.drmType.isNotBlank() &&
             channel.url.isNotBlank()
         ) {
@@ -1081,9 +1106,9 @@ fun MyLiveTV() {
             fullscreen = false
 
             errorMessage =
-                "${channel.name}: DRM dikesan (${channel.drmType}). " +
-                "Pemain memerlukan konfigurasi DRM dan lesen yang sah " +
-                "daripada penyedia kandungan."
+                "${channel.name}: ${channel.drmType}. " +
+                "Saluran ini memerlukan konfigurasi DRM dan lesen " +
+                "yang sah daripada penyedia kandungan."
 
             return
         }
@@ -1618,12 +1643,19 @@ fun MyLiveTV() {
                                                     )
 
                                                     Text(
-                                                        if (channel.url.isNotBlank())
+                                                        if (channel.drmType.isNotBlank())
+                                                            "● DRM"
+                                                        else if (channel.url.isNotBlank())
                                                             "● M3U STREAM"
                                                         else "● WEB PLAYER",
-                                                        color = if (channel.url.isNotBlank())
-                                                            Color(0xFF65E6A5)
-                                                        else Color(0xFF91A4C0),
+                                                        color = when {
+                                                            channel.drmType.isNotBlank() ->
+                                                                Color(0xFFFFC266)
+                                                            channel.url.isNotBlank() ->
+                                                                Color(0xFF65E6A5)
+                                                            else ->
+                                                                Color(0xFF91A4C0)
+                                                        },
                                                         fontSize = 8.sp
                                                     )
                                                 }
