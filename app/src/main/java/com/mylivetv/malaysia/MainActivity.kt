@@ -1,5 +1,7 @@
 package com.mylivetv.malaysia
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -106,6 +108,7 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.URLDecoder
 
 private const val PLAYLIST_URL =
     "https://raw.githubusercontent.com/ntuser88/my-live-tv/main/playlist.m3u"
@@ -133,6 +136,9 @@ data class Channel(
     val pageUrl: String = "",
     val userAgent: String = "",
     val referrer: String = "",
+    val cookie: String = "",
+    val authorization: String = "",
+    val customHeaders: Map<String, String> = emptyMap(),
     val drmType: String = "",
     val licenseKey: String = ""
 )
@@ -310,7 +316,7 @@ private fun sanitizeExportFileName(rawName: String): String {
     return if (cleaned.endsWith(".m3u", ignoreCase = true)) cleaned else "$cleaned.m3u"
 }
 
-// PENJANA FAIL M3U UNTUK EXPORT (TERMASUK FAVORITE, HEADER & DRM)
+// PENJANA FAIL M3U UNTUK EXPORT (TERMASUK FAVORITE, COOKIE, AUTH & DRM)
 private fun buildM3UContent(channels: List<Channel>): String {
     val sb = StringBuilder("#EXTM3U\n")
 
@@ -352,6 +358,26 @@ private fun buildM3UContent(channels: List<Channel>): String {
                 .append("\n")
         }
 
+        if (ch.cookie.isNotBlank()) {
+            sb.append("#EXTVLCOPT:http-cookie=")
+                .append(ch.cookie.trim())
+                .append("\n")
+        }
+
+        if (ch.authorization.isNotBlank()) {
+            sb.append("#EXTVLCOPT:http-authorization=")
+                .append(ch.authorization.trim())
+                .append("\n")
+        }
+
+        if (ch.customHeaders.isNotEmpty()) {
+            val json = JSONObject()
+            ch.customHeaders.forEach { (k, v) -> json.put(k, v) }
+            sb.append("#EXTHTTP:")
+                .append(json.toString())
+                .append("\n")
+        }
+
         val safeCategory = ch.category.ifBlank { "Lain-lain" }.replace("\"", "'")
         val safeName = ch.name.trim()
         sb.append("#EXTINF:-1 group-title=\"")
@@ -365,7 +391,37 @@ private fun buildM3UContent(channels: List<Channel>): String {
     return sb.toString()
 }
 
-// PARSER M3U + SOKONGAN DRM (WIDEVINE & CLEARKEY)
+private fun decodeParamValue(raw: String): String {
+    return try {
+        URLDecoder.decode(raw, "UTF-8")
+    } catch (_: Exception) {
+        raw
+    }
+}
+
+private fun applyHeaderPair(
+    rawKey: String,
+    rawVal: String,
+    onUserAgent: (String) -> Unit,
+    onReferrer: (String) -> Unit,
+    onCookie: (String) -> Unit,
+    onAuth: (String) -> Unit,
+    customMap: MutableMap<String, String>
+) {
+    val key = rawKey.trim()
+    val value = rawVal.trim().trim('"', '\'')
+    if (key.isBlank() || value.isBlank()) return
+
+    when (key.lowercase()) {
+        "user-agent", "http-user-agent" -> onUserAgent(value)
+        "referer", "referrer", "http-referrer" -> onReferrer(value)
+        "cookie", "http-cookie" -> onCookie(value)
+        "authorization", "http-authorization" -> onAuth(value)
+        else -> customMap[key] = value
+    }
+}
+
+// PARSER M3U + SOKONGAN COOKIE, AUTHORIZATION, EXTHTTP & DRM
 private fun parseM3U(content: String): List<Channel> {
     val result = mutableListOf<Channel>()
 
@@ -373,6 +429,9 @@ private fun parseM3U(content: String): List<Channel> {
     var groupTitle = ""
     var userAgent = ""
     var referrer = ""
+    var cookie = ""
+    var authorization = ""
+    val customHeaders = mutableMapOf<String, String>()
     var drmType = ""
     var licenseKey = ""
 
@@ -411,6 +470,23 @@ private fun parseM3U(content: String): List<Channel> {
                             }
                         }
                     }
+
+                    key.endsWith("stream_headers") -> {
+                        value.split("&").forEach { pair ->
+                            if (pair.contains("=")) {
+                                val parts = pair.split("=", limit = 2)
+                                applyHeaderPair(
+                                    decodeParamValue(parts[0]),
+                                    decodeParamValue(parts[1]),
+                                    onUserAgent = { userAgent = it },
+                                    onReferrer = { referrer = it },
+                                    onCookie = { cookie = it },
+                                    onAuth = { authorization = it },
+                                    customMap = customHeaders
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -423,6 +499,44 @@ private fun parseM3U(content: String): List<Channel> {
                 when (key) {
                     "http-user-agent" -> userAgent = value
                     "http-referrer" -> referrer = value
+                    "http-cookie" -> cookie = value
+                    "http-authorization" -> authorization = value
+                    "http-header" -> {
+                        if (value.contains(":")) {
+                            val parts = value.split(":", limit = 2)
+                            applyHeaderPair(
+                                parts[0],
+                                parts[1],
+                                onUserAgent = { userAgent = it },
+                                onReferrer = { referrer = it },
+                                onCookie = { cookie = it },
+                                onAuth = { authorization = it },
+                                customMap = customHeaders
+                            )
+                        }
+                    }
+                }
+            }
+
+            line.startsWith("#EXTHTTP:", true) -> {
+                val jsonText = line.substringAfter(":").trim()
+                try {
+                    val obj = JSONObject(jsonText)
+                    val keys = obj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = obj.optString(k, "")
+                        applyHeaderPair(
+                            k,
+                            v,
+                            onUserAgent = { userAgent = it },
+                            onReferrer = { referrer = it },
+                            onCookie = { cookie = it },
+                            onAuth = { authorization = it },
+                            customMap = customHeaders
+                        )
+                    }
+                } catch (_: Exception) {
                 }
             }
 
@@ -441,6 +555,28 @@ private fun parseM3U(content: String): List<Channel> {
             (line.startsWith("http://", true) ||
              line.startsWith("https://", true)) &&
                 name.isNotBlank() -> {
+
+                val cleanStreamUrl: String
+                if (line.contains("|")) {
+                    cleanStreamUrl = line.substringBefore("|").trim()
+                    val pipePart = line.substringAfter("|").trim()
+                    pipePart.split("&").forEach { pair ->
+                        if (pair.contains("=")) {
+                            val parts = pair.split("=", limit = 2)
+                            applyHeaderPair(
+                                decodeParamValue(parts[0]),
+                                decodeParamValue(parts[1]),
+                                onUserAgent = { userAgent = it },
+                                onReferrer = { referrer = it },
+                                onCookie = { cookie = it },
+                                onAuth = { authorization = it },
+                                customMap = customHeaders
+                            )
+                        }
+                    }
+                } else {
+                    cleanStreamUrl = line
+                }
 
                 val hasLicenseKey = licenseKey.isNotBlank()
 
@@ -464,9 +600,12 @@ private fun parseM3U(content: String): List<Channel> {
                             groupTitle,
                             name
                         ),
-                        url = line,
+                        url = cleanStreamUrl,
                         userAgent = userAgent,
                         referrer = referrer,
+                        cookie = cookie,
+                        authorization = authorization,
+                        customHeaders = customHeaders.toMap(),
                         drmType = finalDrmType,
                         licenseKey = licenseKey
                     )
@@ -476,6 +615,9 @@ private fun parseM3U(content: String): List<Channel> {
                 groupTitle = ""
                 userAgent = ""
                 referrer = ""
+                cookie = ""
+                authorization = ""
+                customHeaders.clear()
                 drmType = ""
                 licenseKey = ""
             }
@@ -553,6 +695,9 @@ private fun mergeChannels(playlist: List<Channel>): List<Channel> {
                 url = "",
                 userAgent = "",
                 referrer = "",
+                cookie = "",
+                authorization = "",
+                customHeaders = emptyMap(),
                 drmType = "",
                 licenseKey = ""
             )
@@ -570,6 +715,9 @@ private fun mergeChannels(playlist: List<Channel>): List<Channel> {
                     url = match.url,
                     userAgent = match.userAgent,
                     referrer = match.referrer,
+                    cookie = match.cookie,
+                    authorization = match.authorization,
+                    customHeaders = match.customHeaders,
                     drmType = match.drmType,
                     licenseKey = match.licenseKey
                 )
@@ -627,6 +775,38 @@ private fun buildClearKeyJson(rawKey: String): String? {
     }.toString()
 }
 
+private fun buildChannelRequestHeaders(channel: Channel): Map<String, String> {
+    val headers = mutableMapOf<String, String>()
+
+    channel.customHeaders.forEach { (k, v) ->
+        if (k.isNotBlank() && v.isNotBlank()) {
+            headers[k] = v
+        }
+    }
+
+    if (channel.referrer.isNotBlank()) {
+        headers["Referer"] = channel.referrer
+
+        try {
+            val uri = Uri.parse(channel.referrer)
+            if (!uri.scheme.isNullOrBlank() && !uri.host.isNullOrBlank()) {
+                headers.putIfAbsent("Origin", "${uri.scheme}://${uri.host}")
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    if (channel.cookie.isNotBlank()) {
+        headers["Cookie"] = channel.cookie
+    }
+
+    if (channel.authorization.isNotBlank()) {
+        headers["Authorization"] = channel.authorization
+    }
+
+    return headers
+}
+
 @OptIn(UnstableApi::class)
 private fun createChannelMediaSource(
     context: Context,
@@ -637,19 +817,7 @@ private fun createChannelMediaSource(
     val selectedUserAgent =
         channel.userAgent.ifBlank { DEFAULT_USER_AGENT }
 
-    val headers = mutableMapOf<String, String>()
-
-    if (channel.referrer.isNotBlank()) {
-        headers["Referer"] = channel.referrer
-
-        try {
-            val uri = Uri.parse(channel.referrer)
-            if (!uri.scheme.isNullOrBlank() && !uri.host.isNullOrBlank()) {
-                headers["Origin"] = "${uri.scheme}://${uri.host}"
-            }
-        } catch (_: Exception) {
-        }
-    }
+    val headers = buildChannelRequestHeaders(channel)
 
     val httpFactory = DefaultHttpDataSource.Factory()
         .setUserAgent(selectedUserAgent)
@@ -743,6 +911,22 @@ private fun createChannelMediaSource(
     return mediaSourceFactory.createMediaSource(mediaItem)
 }
 
+private fun extractShortErrorCode(error: PlaybackException): String {
+    var cause: Throwable? = error
+    while (cause != null) {
+        when (val current = cause) {
+            is HttpDataSource.InvalidResponseCodeException ->
+                return "HTTP ${current.responseCode}"
+            is SocketTimeoutException ->
+                return "TIMEOUT"
+            is ParserException ->
+                return "FORMAT"
+        }
+        cause = cause.cause
+    }
+    return "ERR ${error.errorCode}"
+}
+
 private fun formatPlaybackError(error: PlaybackException): String {
     var cause: Throwable? = error
 
@@ -752,7 +936,7 @@ private fun formatPlaybackError(error: PlaybackException): String {
         when (current) {
             is HttpDataSource.InvalidResponseCodeException -> {
                 return when (current.responseCode) {
-                    401 -> "HTTP 401: Pelayan memerlukan pengesahan."
+                    401 -> "HTTP 401: Pelayan memerlukan pengesahan (Cookie/Token)."
                     403 -> "HTTP 403: Akses ditolak oleh pelayan."
                     404 -> "HTTP 404: Pautan siaran tidak dijumpai."
                     408 -> "HTTP 408: Sambungan terlalu lama."
@@ -772,6 +956,34 @@ private fun formatPlaybackError(error: PlaybackException): String {
 
     return "Ralat ${error.errorCodeName}: " +
         (error.message ?: "Tidak diketahui")
+}
+
+private fun buildErrorDiagnosticReport(
+    channel: Channel?,
+    summaryMessage: String,
+    exception: PlaybackException? = null
+): String {
+    val sb = StringBuilder()
+    sb.appendLine("=== MY LIVE TV DIAGNOSTIC ===")
+    sb.appendLine("Saluran: ${channel?.name ?: "Tidak diketahui"}")
+    sb.appendLine("Kategori: ${channel?.category ?: "-"}")
+    sb.appendLine("Ralat: $summaryMessage")
+    if (exception != null) {
+        sb.appendLine("Kod ExoPlayer: ${exception.errorCodeName} (${exception.errorCode})")
+        if (!exception.message.isNullOrBlank()) {
+            sb.appendLine("Mesej Teknikal: ${exception.message}")
+        }
+    }
+    if (channel != null) {
+        if (channel.url.isNotBlank()) sb.appendLine("URL Strim: ${channel.url}")
+        if (channel.pageUrl.isNotBlank()) sb.appendLine("URL Web: ${channel.pageUrl}")
+        if (channel.drmType.isNotBlank()) sb.appendLine("DRM: ${channel.drmType}")
+        sb.appendLine("User-Agent: ${channel.userAgent.ifBlank { "Default" }}")
+        sb.appendLine("Referer: ${channel.referrer.ifBlank { "Tiada" }}")
+        sb.appendLine("Cookie: ${if (channel.cookie.isNotBlank()) "Ditetapkan (${channel.cookie.length} aksara)" else "Tiada"}")
+        sb.appendLine("Authorization: ${if (channel.authorization.isNotBlank()) "Ditetapkan" else "Tiada"}")
+    }
+    return sb.toString().trim()
 }
 
 private fun channelInitial(name: String): String = when (name) {
@@ -845,6 +1057,15 @@ private fun readFavoriteChannels(context: Context): List<Channel> {
         val array = JSONArray(prefs.getString("favorite_channels", "[]"))
         for (i in 0 until array.length()) {
             val obj = array.getJSONObject(i)
+            val customMap = mutableMapOf<String, String>()
+            val headersObj = obj.optJSONObject("customHeaders")
+            if (headersObj != null) {
+                val keys = headersObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    customMap[k] = headersObj.optString(k, "")
+                }
+            }
             result.add(
                 Channel(
                     name = obj.optString("name", ""),
@@ -853,6 +1074,9 @@ private fun readFavoriteChannels(context: Context): List<Channel> {
                     pageUrl = obj.optString("pageUrl", ""),
                     userAgent = obj.optString("userAgent", ""),
                     referrer = obj.optString("referrer", ""),
+                    cookie = obj.optString("cookie", ""),
+                    authorization = obj.optString("authorization", ""),
+                    customHeaders = customMap,
                     drmType = obj.optString("drmType", ""),
                     licenseKey = obj.optString("licenseKey", "")
                 )
@@ -874,6 +1098,13 @@ private fun saveFavoriteChannels(context: Context, favorites: List<Channel>) {
                 put("pageUrl", ch.pageUrl)
                 put("userAgent", ch.userAgent)
                 put("referrer", ch.referrer)
+                put("cookie", ch.cookie)
+                put("authorization", ch.authorization)
+                if (ch.customHeaders.isNotEmpty()) {
+                    val hObj = JSONObject()
+                    ch.customHeaders.forEach { (k, v) -> hObj.put(k, v) }
+                    put("customHeaders", hObj)
+                }
                 put("drmType", ch.drmType)
                 put("licenseKey", ch.licenseKey)
             }
@@ -891,6 +1122,16 @@ private fun saveShowFavorites(context: Context, show: Boolean) {
 private fun readShowFavorites(context: Context): Boolean {
     return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         .getBoolean("show_favorites", false)
+}
+
+private fun saveAutoSkipError(context: Context, enabled: Boolean) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .edit().putBoolean("auto_skip_error", enabled).apply()
+}
+
+private fun readAutoSkipError(context: Context): Boolean {
+    return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .getBoolean("auto_skip_error", false)
 }
 
 private fun readSavedPlaylists(
@@ -1171,13 +1412,13 @@ private fun OverlayIconButton(
             .onFocusChanged { focused = it.isFocused }
             .focusable()
             .clickable { onClick() }
-            .padding(horizontal = 11.dp, vertical = 7.dp),
+            .padding(horizontal = 10.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             color = Color.White,
-            fontSize = 11.sp,
+            fontSize = 10.sp,
             fontWeight = FontWeight.Bold
         )
     }
@@ -1392,12 +1633,23 @@ fun MyLiveTV() {
     var currentChannel by remember { mutableStateOf<Channel?>(null) }
     var loading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
+    var errorDiagnosticDetail by remember { mutableStateOf("") }
     var toastMessage by remember { mutableStateOf("") }
     var webFullscreen by remember { mutableStateOf(false) }
     var isFullscreen by remember { mutableStateOf(false) }
     var webPageUrl by remember { mutableStateOf("") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var detectedStreamUrl by remember { mutableStateOf("") }
+
+    // STATE PENANDA ERROR & AUTO-SKIP SALURAN ERROR
+    var channelErrors by remember {
+        mutableStateOf>(emptyMap())
+    }
+    var autoSkipError by remember {
+        mutableStateOf(readAutoSkipError(context))
+    }
+    var consecutiveSkipCount by remember { mutableStateOf(0) }
+    var pendingAutoSkipTrigger by remember { mutableStateOf(0) }
 
     // STATE SUBTITLE / CAPTIONS
     var showSubtitleDialog by remember { mutableStateOf(false) }
@@ -1439,6 +1691,37 @@ fun MyLiveTV() {
     LaunchedEffect(editingPlaylist) {
         if (editingPlaylist != null) {
             isLocalEditing = editingPlaylist!!.url.startsWith("local://")
+        }
+    }
+
+    fun setPlayerError(
+        channel: Channel?,
+        shortCode: String,
+        message: String,
+        exception: PlaybackException? = null,
+        allowAutoSkip: Boolean = true
+    ) {
+        errorMessage = message
+        errorDiagnosticDetail = buildErrorDiagnosticReport(channel, message, exception)
+        if (channel != null) {
+            channelErrors = channelErrors + (channelDeleteKey(channel) to shortCode)
+        }
+        if (allowAutoSkip && autoSkipError) {
+            pendingAutoSkipTrigger += 1
+        }
+    }
+
+    fun copyErrorToClipboard() {
+        val textToCopy = errorDiagnosticDetail.ifBlank { errorMessage }
+        if (textToCopy.isBlank()) return
+        try {
+            val clipboard =
+                context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = ClipData.newPlainText("MY LIVE TV Error", textToCopy)
+            clipboard.setPrimaryClip(clip)
+            toastMessage = "✓ Kod ralat disalin ke papan klip"
+        } catch (_: Exception) {
+            toastMessage = "Gagal menyalin kod ralat."
         }
     }
 
@@ -1488,14 +1771,34 @@ fun MyLiveTV() {
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
-                errorMessage =
-                    "${currentChannel?.name ?: "Siaran"}: ${formatPlaybackError(error)}"
+                val ch = currentChannel
+                val shortCode = extractShortErrorCode(error)
+                val fullMsg = "${ch?.name ?: "Siaran"}: ${formatPlaybackError(error)}"
+                setPlayerError(
+                    channel = ch,
+                    shortCode = shortCode,
+                    message = fullMsg,
+                    exception = error,
+                    allowAutoSkip = true
+                )
             }
 
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_BUFFERING ||
                     state == Player.STATE_READY
-                ) errorMessage = ""
+                ) {
+                    errorMessage = ""
+                    errorDiagnosticDetail = ""
+                }
+                if (state == Player.STATE_READY) {
+                    consecutiveSkipCount = 0
+                    currentChannel?.let { ch ->
+                        val key = channelDeleteKey(ch)
+                        if (channelErrors.containsKey(key)) {
+                            channelErrors = channelErrors - key
+                        }
+                    }
+                }
             }
         }
         exoPlayer.addListener(listener)
@@ -1524,6 +1827,7 @@ fun MyLiveTV() {
 
     fun confirmDeleteChannel() {
         val target = channelToDelete ?: return
+        channelErrors = channelErrors - channelDeleteKey(target)
         if (showFavorites) {
             val updatedFavs = favoriteChannels.filterNot { isSameChannel(it, target) }
             favoriteChannels = updatedFavs
@@ -1562,6 +1866,7 @@ fun MyLiveTV() {
                 toastMessage = "✓ Berjaya export $fileName"
             } catch (e: Exception) {
                 errorMessage = "Gagal export playlist: ${e.message}"
+                errorDiagnosticDetail = buildErrorDiagnosticReport(null, errorMessage)
             }
         }
     }
@@ -1569,6 +1874,7 @@ fun MyLiveTV() {
     fun launchM3UExport(exportName: String, channelList: List<Channel>) {
         if (channelList.isEmpty()) {
             errorMessage = "Tiada saluran untuk dieksport dalam $exportName."
+            errorDiagnosticDetail = buildErrorDiagnosticReport(null, errorMessage)
             return
         }
 
@@ -1595,6 +1901,7 @@ fun MyLiveTV() {
                     toastMessage = "✓ Disimpan ke $savedPath"
                 } catch (e: Exception) {
                     errorMessage = "Gagal export fail: ${e.message}"
+                    errorDiagnosticDetail = buildErrorDiagnosticReport(null, errorMessage)
                 }
             }
         }
@@ -1622,14 +1929,23 @@ fun MyLiveTV() {
                 launchM3UExport(source.name, finalChannels)
             } catch (e: Exception) {
                 errorMessage = "Gagal export ${source.name}: ${e.message}"
+                errorDiagnosticDetail = buildErrorDiagnosticReport(null, errorMessage)
             } finally {
                 exportingPlaylist = false
             }
         }
     }
 
-    fun playChannel(channel: Channel, closeDrawerAfter: Boolean = false) {
+    fun playChannel(
+        channel: Channel,
+        closeDrawerAfter: Boolean = false,
+        isFromAutoSkip: Boolean = false
+    ) {
+        if (!isFromAutoSkip) {
+            consecutiveSkipCount = 0
+        }
         errorMessage = ""
+        errorDiagnosticDetail = ""
         detectedStreamUrl = ""
         subtitleUrl = ""
         newSubtitleUrl = ""
@@ -1650,8 +1966,12 @@ fun MyLiveTV() {
             exoPlayer.clearMediaItems()
             currentChannel = channel
             webPageUrl = ""
-            errorMessage =
-                "${channel.name}: ${channel.drmType}. Kunci lesen tidak dijumpai."
+            setPlayerError(
+                channel = channel,
+                shortCode = "DRM KEY",
+                message = "${channel.name}: ${channel.drmType}. Kunci lesen tidak dijumpai.",
+                allowAutoSkip = true
+            )
             return
         }
 
@@ -1665,6 +1985,7 @@ fun MyLiveTV() {
             exoPlayer.clearMediaItems()
             currentChannel = channel
             webPageUrl = channel.pageUrl
+            consecutiveSkipCount = 0
         } else if (channel.url.isNotBlank()) {
             try {
                 closeWebPlayer()
@@ -1676,7 +1997,13 @@ fun MyLiveTV() {
                 exoPlayer.play()
                 currentChannel = channel
             } catch (e: Exception) {
-                errorMessage = "Ralat pemain: ${e.message}"
+                currentChannel = channel
+                setPlayerError(
+                    channel = channel,
+                    shortCode = "PLAYER",
+                    message = "${channel.name}: Ralat pemain (${e.message ?: "Tidak diketahui"})",
+                    allowAutoSkip = true
+                )
             }
         } else if (channel.pageUrl.isNotBlank()) {
             closeWebPlayer()
@@ -1684,8 +2011,70 @@ fun MyLiveTV() {
             exoPlayer.clearMediaItems()
             currentChannel = channel
             webPageUrl = channel.pageUrl
+            consecutiveSkipCount = 0
         } else {
-            errorMessage = "${channel.name}: Sumber siaran belum tersedia."
+            setPlayerError(
+                channel = channel,
+                shortCode = "TIADA URL",
+                message = "${channel.name}: Sumber siaran belum tersedia.",
+                allowAutoSkip = true
+            )
+        }
+    }
+
+    // Senarai saluran aktif (Favorite atau Playlist semasa) + kategori & carian
+    val activeChannelList = if (showFavorites) favoriteChannels else channels
+
+    val categories = remember(activeChannelList) {
+        listOf("Semua") + activeChannelList
+            .map { it.category.ifBlank { "Lain-lain" } }
+            .distinct()
+            .sorted()
+    }
+
+    val filteredChannels = remember(activeChannelList, selectedCategory, searchQuery) {
+        activeChannelList.filter { ch ->
+            val matchCategory = selectedCategory == "Semua" ||
+                !categories.contains(selectedCategory) ||
+                ch.category.ifBlank { "Lain-lain" } == selectedCategory
+
+            val matchSearch = searchQuery.isBlank() ||
+                ch.name.contains(searchQuery.trim(), ignoreCase = true)
+
+            matchCategory && matchSearch
+        }
+    }
+
+    // AUTO-LANGKAU KE SALURAN SETERUSNYA BILA SALURAN SEMASA ERROR
+    LaunchedEffect(pendingAutoSkipTrigger) {
+        if (pendingAutoSkipTrigger == 0 || !autoSkipError) return@LaunchedEffect
+        val failedChannel = currentChannel ?: return@LaunchedEffect
+        if (filteredChannels.size <= 1) return@LaunchedEffect
+
+        if (consecutiveSkipCount >= filteredChannels.size - 1) {
+            toastMessage = "Semua saluran dalam senarai mengalami ralat."
+            consecutiveSkipCount = 0
+            return@LaunchedEffect
+        }
+
+        delay(2500)
+
+        // Pastikan keadaan tidak berubah sepanjang 2.5 saat menunggu
+        if (!autoSkipError || currentChannel?.let { isSameChannel(it, failedChannel) } != true || errorMessage.isBlank()) {
+            return@LaunchedEffect
+        }
+
+        val currentIndex = filteredChannels.indexOfFirst { isSameChannel(it, failedChannel) }
+        val nextIndex = if (currentIndex >= 0) {
+            (currentIndex + 1) % filteredChannels.size
+        } else {
+            0
+        }
+        val nextChannel = filteredChannels[nextIndex]
+        if (!isSameChannel(nextChannel, failedChannel)) {
+            consecutiveSkipCount += 1
+            toastMessage = "⏭ Melangkau ke ${nextChannel.name}..."
+            playChannel(nextChannel, closeDrawerAfter = false, isFromAutoSkip = true)
         }
     }
 
@@ -1697,6 +2086,7 @@ fun MyLiveTV() {
 
         loading = true
         errorMessage = ""
+        errorDiagnosticDetail = ""
         playlistMessage = ""
 
         scope.launch {
@@ -1711,6 +2101,7 @@ fun MyLiveTV() {
                 }
 
                 channels = merged.filterNot { channelDeleteKey(it) in deletedKeys }
+                channelErrors = emptyMap()
 
                 closePlayer()
                 exoPlayer.stop()
@@ -1736,6 +2127,7 @@ fun MyLiveTV() {
                 }
             } catch (e: Exception) {
                 errorMessage = "Gagal memuat playlist: ${e.message}"
+                errorDiagnosticDetail = buildErrorDiagnosticReport(null, errorMessage)
             } finally {
                 loading = false
             }
@@ -1776,12 +2168,14 @@ fun MyLiveTV() {
 
                 if (!rawContent.startsWith("#EXTM3U")) {
                     errorMessage = "Fail dipilih bukan format M3U (#EXTM3U) yang sah."
+                    errorDiagnosticDetail = buildErrorDiagnosticReport(null, errorMessage)
                     return@launch
                 }
 
                 val parsedTest = parseM3U(rawContent)
                 if (parsedTest.isEmpty()) {
                     errorMessage = "Tiada saluran dijumpai dalam fail M3U tersebut."
+                    errorDiagnosticDetail = buildErrorDiagnosticReport(null, errorMessage)
                     return@launch
                 }
 
@@ -1809,6 +2203,7 @@ fun MyLiveTV() {
                 selectPlaylist(item)
             } catch (e: Exception) {
                 errorMessage = "Gagal muat naik fail: ${e.message}"
+                errorDiagnosticDetail = buildErrorDiagnosticReport(null, errorMessage)
             }
         }
     }
@@ -1978,29 +2373,6 @@ fun MyLiveTV() {
         }
     }
 
-    // Senarai saluran aktif (Favorite atau Playlist semasa) + kategori & carian
-    val activeChannelList = if (showFavorites) favoriteChannels else channels
-
-    val categories = remember(activeChannelList) {
-        listOf("Semua") + activeChannelList
-            .map { it.category.ifBlank { "Lain-lain" } }
-            .distinct()
-            .sorted()
-    }
-
-    val filteredChannels = remember(activeChannelList, selectedCategory, searchQuery) {
-        activeChannelList.filter { ch ->
-            val matchCategory = selectedCategory == "Semua" ||
-                !categories.contains(selectedCategory) ||
-                ch.category.ifBlank { "Lain-lain" } == selectedCategory
-
-            val matchSearch = searchQuery.isBlank() ||
-                ch.name.contains(searchQuery.trim(), ignoreCase = true)
-
-            matchCategory && matchSearch
-        }
-    }
-
     // Komponen Pemain Video (Sentuhan & D-Pad TV terus memunculkan menu)
     @Composable
     fun VideoPlayerSurface(modifier: Modifier) {
@@ -2086,16 +2458,82 @@ fun MyLiveTV() {
                 )
             }
 
+            // PAPARAN KOD RALAT + BUTANG COPY & TUTUP
             if (errorMessage.isNotBlank()) {
-                Box(
+                var copyFocused by remember { mutableStateOf(false) }
+                var closeErrFocused by remember { mutableStateOf(false) }
+
+                Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(12.dp)
-                        .background(Color(0xCC3B1219), RoundedCornerShape(10.dp))
-                        .border(1.dp, DangerRed, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .background(Color(0xE03B1219), RoundedCornerShape(12.dp))
+                        .border(1.dp, DangerRed, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(errorMessage, color = Color(0xFFFFB4B4), fontSize = 11.sp)
+                    Text(
+                        text = errorMessage,
+                        color = Color(0xFFFFB4B4),
+                        fontSize = 11.sp,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+
+                    // Butang Copy Kod Ralat
+                    Box(
+                        modifier = Modifier
+                            .background(
+                                color = if (copyFocused) Accent.copy(alpha = 0.35f) else Color(0xFF1E2E47),
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = if (copyFocused) FocusChannelBorder else Accent,
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            .onFocusChanged { copyFocused = it.isFocused }
+                            .focusable()
+                            .clickable { copyErrorToClipboard() }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "📋 COPY",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    // Butang Tutup Mesej Ralat
+                    Box(
+                        modifier = Modifier
+                            .background(
+                                color = if (closeErrFocused) Color(0x66FF8585) else Color(0x33000000),
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = if (closeErrFocused) FocusChannelBorder else DangerRed.copy(alpha = 0.5f),
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            .onFocusChanged { closeErrFocused = it.isFocused }
+                            .focusable()
+                            .clickable {
+                                errorMessage = ""
+                                errorDiagnosticDetail = ""
+                            }
+                            .padding(horizontal = 7.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "✕",
+                            color = DangerRed,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }
@@ -2108,13 +2546,13 @@ fun MyLiveTV() {
         modifier: Modifier
     ) {
         Column(modifier = modifier) {
-            // Bar Ikon Minimalis + Butang Search
+            // Bar Ikon Minimalis + Search + Auto-Skip Toggle
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 OverlayIconButton(
                     label = "📺 TV",
@@ -2140,6 +2578,22 @@ fun MyLiveTV() {
                     ) {
                         showSearch = !showSearch
                         if (!showSearch) searchQuery = ""
+                    }
+                }
+
+                // Togol Auto-Langkau Saluran Error
+                OverlayIconButton(
+                    label = if (autoSkipError) "⏭ SKIP" else "⏭ OFF",
+                    active = autoSkipError
+                ) {
+                    val nextState = !autoSkipError
+                    autoSkipError = nextState
+                    saveAutoSkipError(context, nextState)
+                    consecutiveSkipCount = 0
+                    toastMessage = if (nextState) {
+                        "⏭ Auto-langkau saluran error: AKTIF"
+                    } else {
+                        "Auto-langkau saluran error: DIMATIKAN"
                     }
                 }
 
@@ -2374,6 +2828,7 @@ fun MyLiveTV() {
                     ) { _, channel ->
                         val selected = currentChannel?.name == channel.name
                         val isFav = favoriteChannels.any { isSameChannel(it, channel) }
+                        val channelError = channelErrors[channelDeleteKey(channel)]
                         var focused by remember(channel.name, channel.url) {
                             mutableStateOf(false)
                         }
@@ -2391,6 +2846,7 @@ fun MyLiveTV() {
                                     when {
                                         focused -> FocusChannelBg
                                         selected -> SelectedChannelBg
+                                        channelError != null -> Color(0xAA24141C)
                                         else -> Color(0xAA151F32)
                                     },
                                     RoundedCornerShape(12.dp)
@@ -2400,6 +2856,7 @@ fun MyLiveTV() {
                                     color = when {
                                         focused -> FocusChannelBorder
                                         selected -> SelectedChannelBorder
+                                        channelError != null -> DangerRed.copy(alpha = 0.5f)
                                         else -> Color(0x22FFFFFF)
                                     },
                                     shape = RoundedCornerShape(12.dp)
@@ -2426,17 +2883,20 @@ fun MyLiveTV() {
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    when {
+                                    text = when {
+                                        channelError != null -> "● ERROR ($channelError)"
                                         channel.drmType.isNotBlank() -> "● DRM"
                                         channel.url.isNotBlank() -> "● LIVE"
                                         else -> "● WEB"
                                     },
                                     color = when {
+                                        channelError != null -> DangerRed
                                         channel.drmType.isNotBlank() -> FavoriteGold
                                         channel.url.isNotBlank() -> Color(0xFF65E6A5)
                                         else -> Color(0xFF91A4C0)
                                     },
-                                    fontSize = 9.sp
+                                    fontSize = 9.sp,
+                                    fontWeight = if (channelError != null) FontWeight.Bold else FontWeight.Normal
                                 )
                             }
 
