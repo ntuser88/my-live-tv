@@ -73,6 +73,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -117,6 +118,8 @@ private const val PREFS_NAME = "my_live_tv_playlists"
 private val DarkBg = Color(0xFF070B16)
 private val CardBg = Color(0xFF151F32)
 private val Accent = Color(0xFF19C8F5)
+private val FavoriteGold = Color(0xFFFFC266)
+private val DangerRed = Color(0xFFFF8585)
 private val SelectedChannelBg = Color(0xFF123B55)
 private val SelectedChannelBorder = Color(0xFF19C8F5)
 private val FocusChannelBg = Color(0xFF17617D)
@@ -740,7 +743,91 @@ private fun channelLogoUrl(name: String): String {
     return "https://drive.google.com/uc?export=download&id=$id"
 }
 
-// SIMPAN & BACA PLAYLIST + TETAPAN TERAKHIR
+// SIMPAN & BACA PLAYLIST, FAVORITE, SALURAN DIPADAM + TETAPAN TERAKHIR
+private fun isSameChannel(a: Channel, b: Channel): Boolean {
+    return a.name.equals(b.name, ignoreCase = true) &&
+        a.url == b.url &&
+        a.pageUrl == b.pageUrl
+}
+
+private fun channelDeleteKey(channel: Channel): String {
+    return "${channel.name.trim().lowercase()}|${channel.url.trim()}|${channel.pageUrl.trim()}"
+}
+
+private fun readDeletedChannelKeys(context: Context, playlistId: String): Set<String> {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    return prefs.getStringSet("deleted_channels_$playlistId", emptySet())
+        ?.toSet()
+        ?: emptySet()
+}
+
+private fun saveDeletedChannel(context: Context, playlistId: String, channel: Channel) {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val current = readDeletedChannelKeys(context, playlistId).toMutableSet()
+    current.add(channelDeleteKey(channel))
+    prefs.edit().putStringSet("deleted_channels_$playlistId", current).apply()
+}
+
+private fun clearDeletedChannelsForPlaylist(context: Context, playlistId: String) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .edit().remove("deleted_channels_$playlistId").apply()
+}
+
+private fun readFavoriteChannels(context: Context): List<Channel> {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val result = mutableListOf<Channel>()
+    try {
+        val array = JSONArray(prefs.getString("favorite_channels", "[]"))
+        for (i in 0 until array.length()) {
+            val obj = array.getJSONObject(i)
+            result.add(
+                Channel(
+                    name = obj.optString("name", ""),
+                    category = obj.optString("category", "Lain-lain"),
+                    url = obj.optString("url", ""),
+                    pageUrl = obj.optString("pageUrl", ""),
+                    userAgent = obj.optString("userAgent", ""),
+                    referrer = obj.optString("referrer", ""),
+                    drmType = obj.optString("drmType", ""),
+                    licenseKey = obj.optString("licenseKey", "")
+                )
+            )
+        }
+    } catch (_: Exception) {
+    }
+    return result.filter { it.name.isNotBlank() }
+}
+
+private fun saveFavoriteChannels(context: Context, favorites: List<Channel>) {
+    val array = JSONArray()
+    favorites.forEach { ch ->
+        array.put(
+            JSONObject().apply {
+                put("name", ch.name)
+                put("category", ch.category)
+                put("url", ch.url)
+                put("pageUrl", ch.pageUrl)
+                put("userAgent", ch.userAgent)
+                put("referrer", ch.referrer)
+                put("drmType", ch.drmType)
+                put("licenseKey", ch.licenseKey)
+            }
+        )
+    }
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .edit().putString("favorite_channels", array.toString()).apply()
+}
+
+private fun saveShowFavorites(context: Context, show: Boolean) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .edit().putBoolean("show_favorites", show).apply()
+}
+
+private fun readShowFavorites(context: Context): Boolean {
+    return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .getBoolean("show_favorites", false)
+}
+
 private fun readSavedPlaylists(
     context: Context
 ): List<PlaylistSource> {
@@ -1230,6 +1317,12 @@ fun MyLiveTV() {
     var channels by remember {
         mutableStateOf(defaultChannels)
     }
+    var favoriteChannels by remember {
+        mutableStateOf(readFavoriteChannels(context))
+    }
+    var showFavorites by remember {
+        mutableStateOf(readShowFavorites(context))
+    }
 
     var currentChannel by remember { mutableStateOf<Channel?>(null) }
     var loading by remember { mutableStateOf(false) }
@@ -1259,7 +1352,7 @@ fun MyLiveTV() {
     var showSearch by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
 
-    // STATE TAMBAH & EDIT PLAYLIST
+    // STATE TAMBAH, EDIT PLAYLIST & PENGESAHAN PADAM SALURAN
     var showAddDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var newPlaylistUrl by remember { mutableStateOf("") }
@@ -1271,6 +1364,8 @@ fun MyLiveTV() {
     var editPlaylistMessage by remember { mutableStateOf("") }
     var isLocalEditing by remember { mutableStateOf(false) }
 
+    var channelToDelete by remember { mutableStateOf<Channel?>(null) }
+
     LaunchedEffect(editingPlaylist) {
         if (editingPlaylist != null) {
             isLocalEditing = editingPlaylist!!.url.startsWith("local://")
@@ -1281,6 +1376,22 @@ fun MyLiveTV() {
         isFullscreen = enable
         if (enable) showDrawer = false
         mainActivity?.setAppFullscreen(enable)
+    }
+
+    fun toggleFavorite(channel: Channel) {
+        val exists = favoriteChannels.any { isSameChannel(it, channel) }
+        val updated = if (exists) {
+            favoriteChannels.filterNot { isSameChannel(it, channel) }
+        } else {
+            favoriteChannels + channel
+        }
+        favoriteChannels = updated
+        saveFavoriteChannels(context, updated)
+        toastMessage = if (exists) {
+            "☆ ${channel.name} dibuang dari Favorite"
+        } else {
+            "★ ${channel.name} disimpan ke Favorite"
+        }
     }
 
     // Auto-hide toast selepas 3 saat
@@ -1339,6 +1450,25 @@ fun MyLiveTV() {
         subtitleUrl = ""
         newSubtitleUrl = ""
         subtitleMessage = ""
+    }
+
+    fun confirmDeleteChannel() {
+        val target = channelToDelete ?: return
+        if (showFavorites) {
+            val updatedFavs = favoriteChannels.filterNot { isSameChannel(it, target) }
+            favoriteChannels = updatedFavs
+            saveFavoriteChannels(context, updatedFavs)
+            toastMessage = "✓ ${target.name} dipadam dari Favorite."
+        } else {
+            channels = channels.filterNot { isSameChannel(it, target) }
+            saveDeletedChannel(context, activePlaylist.id, target)
+            toastMessage = "✓ ${target.name} dipadam dari ${activePlaylist.name}."
+        }
+
+        if (currentChannel != null && isSameChannel(currentChannel!!, target)) {
+            closePlayer()
+        }
+        channelToDelete = null
     }
 
     fun playChannel(channel: Channel, closeDrawerAfter: Boolean = false) {
@@ -1415,21 +1545,31 @@ fun MyLiveTV() {
         scope.launch {
             try {
                 val loadedChannels = loadPlaylist(context, source.url)
+                val deletedKeys = readDeletedChannelKeys(context, source.id)
 
-                channels = if (source.isMain) {
+                val merged = if (source.isMain) {
                     mergeChannels(loadedChannels)
                 } else {
                     loadedChannels
                 }
 
+                channels = merged.filterNot { channelDeleteKey(it) in deletedKeys }
+
                 closePlayer()
                 exoPlayer.stop()
-                toastMessage = "✓ ${channels.size} saluran dimuatkan • ${source.name}"
+                if (!showFavorites) {
+                    toastMessage = "✓ ${channels.size} saluran dimuatkan • ${source.name}"
+                }
 
                 if (restoreLastChannel && !showPlaylistMenu) {
                     val lastName = readLastChannelName(context)
                     if (lastName.isNotBlank()) {
-                        val lastChannel = channels.firstOrNull {
+                        val searchPool = if (showFavorites) {
+                            favoriteChannels + channels
+                        } else {
+                            channels + favoriteChannels
+                        }
+                        val lastChannel = searchPool.firstOrNull {
                             it.name.equals(lastName, ignoreCase = true)
                         }
                         if (lastChannel != null) {
@@ -1448,6 +1588,8 @@ fun MyLiveTV() {
     fun selectPlaylist(source: PlaylistSource) {
         if (loading) return
 
+        showFavorites = false
+        saveShowFavorites(context, false)
         activePlaylist = source
         saveActivePlaylistId(context, source.id)
         showPlaylistMenu = false
@@ -1595,6 +1737,7 @@ fun MyLiveTV() {
             if (file.exists()) file.delete()
         }
 
+        clearDeletedChannelsForPlaylist(context, source.id)
         playlists = playlists.filterNot { it.id == source.id }
         savePlaylists(context, playlists)
 
@@ -1678,16 +1821,18 @@ fun MyLiveTV() {
         }
     }
 
-    // Senarai kategori & saluran ditapis (kategori + carian)
-    val categories = remember(channels) {
-        listOf("Semua") + channels
+    // Senarai saluran aktif (Favorite atau Playlist semasa) + kategori & carian
+    val activeChannelList = if (showFavorites) favoriteChannels else channels
+
+    val categories = remember(activeChannelList) {
+        listOf("Semua") + activeChannelList
             .map { it.category.ifBlank { "Lain-lain" } }
             .distinct()
             .sorted()
     }
 
-    val filteredChannels = remember(channels, selectedCategory, searchQuery) {
-        channels.filter { ch ->
+    val filteredChannels = remember(activeChannelList, selectedCategory, searchQuery) {
+        activeChannelList.filter { ch ->
             val matchCategory = selectedCategory == "Semua" ||
                 !categories.contains(selectedCategory) ||
                 ch.category.ifBlank { "Lain-lain" } == selectedCategory
@@ -1790,7 +1935,7 @@ fun MyLiveTV() {
                         .align(Alignment.BottomCenter)
                         .padding(12.dp)
                         .background(Color(0xCC3B1219), RoundedCornerShape(10.dp))
-                        .border(1.dp, Color(0xFFFF8585), RoundedCornerShape(10.dp))
+                        .border(1.dp, DangerRed, RoundedCornerShape(10.dp))
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Text(errorMessage, color = Color(0xFFFFB4B4), fontSize = 11.sp)
@@ -1799,7 +1944,7 @@ fun MyLiveTV() {
         }
     }
 
-    // Komponen Senarai Saluran, Playlist & Carian
+    // Komponen Senarai Saluran, Playlist, Favorite & Carian
     @Composable
     fun ChannelAndPlaylistPanel(
         isOverlayDrawer: Boolean,
@@ -1891,7 +2036,7 @@ fun MyLiveTV() {
                     )
                 }
 
-                // Senarai Playlist Mendatar terus di Tab TV
+                // Baris Tab Favorite + Senarai Playlist Mendatar
                 LazyRow(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1899,8 +2044,52 @@ fun MyLiveTV() {
                     contentPadding = PaddingValues(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    // Tab Favorite sebaris dengan Playlist
+                    item(key = "favorites_tab") {
+                        val active = showFavorites
+                        var focused by remember { mutableStateOf(false) }
+
+                        Box(
+                            modifier = Modifier
+                                .background(
+                                    color = when {
+                                        focused -> FocusChannelBg
+                                        active -> Color(0xFF42310E)
+                                        else -> Color(0xFF111B2E)
+                                    },
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = when {
+                                        focused -> FocusChannelBorder
+                                        active -> FavoriteGold
+                                        else -> Color(0x33FFFFFF)
+                                    },
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .onFocusChanged { focused = it.isFocused }
+                                .focusable()
+                                .clickable {
+                                    showFavorites = true
+                                    saveShowFavorites(context, true)
+                                    selectedCategory = "Semua"
+                                    saveLastCategory(context, "Semua")
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = "★ Favorite (${favoriteChannels.size})",
+                                color = if (active) FavoriteGold else Color(0xFFD0DCEB),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    // Tab Playlist
                     items(playlists, key = { it.id }) { source ->
-                        val active = activePlaylist.id == source.id
+                        val active = !showFavorites && activePlaylist.id == source.id
                         var focused by remember(source.id) { mutableStateOf(false) }
 
                         Box(
@@ -1925,7 +2114,14 @@ fun MyLiveTV() {
                                 .onFocusChanged { focused = it.isFocused }
                                 .focusable()
                                 .clickable {
-                                    if (!active) selectPlaylist(source)
+                                    if (showFavorites) {
+                                        showFavorites = false
+                                        saveShowFavorites(context, false)
+                                        selectedCategory = "Semua"
+                                        saveLastCategory(context, "Semua")
+                                    } else if (!active) {
+                                        selectPlaylist(source)
+                                    }
                                 }
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
@@ -1993,12 +2189,43 @@ fun MyLiveTV() {
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
+                    if (filteredChannels.isEmpty()) {
+                        item(key = "empty_channels") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 28.dp, horizontal = 16.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (showFavorites && favoriteChannels.isEmpty()) {
+                                        "Tiada saluran kegemaran lagi.\nTekan ikon ☆ pada mana-mana saluran untuk simpan."
+                                    } else {
+                                        "Tiada saluran ditemui."
+                                    },
+                                    color = Color(0xFF8B9BB3),
+                                    fontSize = 11.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+
                     itemsIndexed(
                         items = filteredChannels,
-                        key = { idx, ch -> "${ch.name}-$idx" }
+                        key = { idx, ch -> "${ch.name}-${ch.url}-$idx" }
                     ) { _, channel ->
                         val selected = currentChannel?.name == channel.name
-                        var focused by remember(channel.name) { mutableStateOf(false) }
+                        val isFav = favoriteChannels.any { isSameChannel(it, channel) }
+                        var focused by remember(channel.name, channel.url) {
+                            mutableStateOf(false)
+                        }
+                        var favFocused by remember(channel.name, channel.url) {
+                            mutableStateOf(false)
+                        }
+                        var delFocused by remember(channel.name, channel.url) {
+                            mutableStateOf(false)
+                        }
 
                         Row(
                             modifier = Modifier
@@ -2048,7 +2275,7 @@ fun MyLiveTV() {
                                         else -> "● WEB"
                                     },
                                     color = when {
-                                        channel.drmType.isNotBlank() -> Color(0xFFFFC266)
+                                        channel.drmType.isNotBlank() -> FavoriteGold
                                         channel.url.isNotBlank() -> Color(0xFF65E6A5)
                                         else -> Color(0xFF91A4C0)
                                     },
@@ -2057,7 +2284,76 @@ fun MyLiveTV() {
                             }
 
                             if (selected) {
-                                Text("▶", color = Accent, fontSize = 12.sp)
+                                Text("▶", color = Accent, fontSize = 11.sp)
+                                Spacer(Modifier.width(6.dp))
+                            }
+
+                            // Butang Favorite (★ / ☆)
+                            Box(
+                                modifier = Modifier
+                                    .background(
+                                        color = when {
+                                            favFocused -> FocusChannelBg
+                                            isFav -> Color(0x33FFC266)
+                                            else -> Color(0x331E2E47)
+                                        },
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = when {
+                                            favFocused -> FocusChannelBorder
+                                            isFav -> FavoriteGold.copy(alpha = 0.7f)
+                                            else -> Color(0x22FFFFFF)
+                                        },
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .onFocusChanged { favFocused = it.isFocused }
+                                    .focusable()
+                                    .clickable { toggleFavorite(channel) }
+                                    .padding(horizontal = 7.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (isFav) "★" else "☆",
+                                    color = if (isFav) FavoriteGold else Color(0xFF8B9BB3),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            Spacer(Modifier.width(5.dp))
+
+                            // Butang Padam Saluran (✕ dengan pengesahan Ya / Tidak)
+                            Box(
+                                modifier = Modifier
+                                    .background(
+                                        color = if (delFocused)
+                                            Color(0x66FF8585)
+                                        else
+                                            Color(0xFF331820),
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (delFocused)
+                                            FocusChannelBorder
+                                        else
+                                            Color(0x44FF8585),
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .onFocusChanged { delFocused = it.isFocused }
+                                    .focusable()
+                                    .clickable { channelToDelete = channel }
+                                    .padding(horizontal = 7.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "✕",
+                                    color = DangerRed,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }
@@ -2148,7 +2444,7 @@ fun MyLiveTV() {
                                         .clickable { deletePlaylist(source) }
                                         .padding(horizontal = 7.dp, vertical = 4.dp)
                                 ) {
-                                    Text("✕", color = Color(0xFFFF8585), fontSize = 12.sp)
+                                    Text("✕", color = DangerRed, fontSize = 12.sp)
                                 }
                             }
                         }
@@ -2206,12 +2502,14 @@ fun MyLiveTV() {
             }
 
             BackHandler(
-                enabled = showAddDialog || editingPlaylist != null ||
-                    showSubtitleDialog || webFullscreen || isFullscreen ||
+                enabled = channelToDelete != null || showAddDialog ||
+                    editingPlaylist != null || showSubtitleDialog ||
+                    webFullscreen || isFullscreen ||
                     (!isPortrait && showDrawer && currentChannel != null) ||
                     (webPageUrl.isNotBlank() && webViewRef?.canGoBack() == true)
             ) {
                 when {
+                    channelToDelete != null -> channelToDelete = null
                     showAddDialog -> showAddDialog = false
                     editingPlaylist != null -> editingPlaylist = null
                     showSubtitleDialog -> showSubtitleDialog = false
@@ -2367,6 +2665,101 @@ fun MyLiveTV() {
                 }
             }
 
+            // PANEL PENGESAHAN PADAM SALURAN (YA / TIDAK)
+            if (channelToDelete != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0x66000000))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            channelToDelete = null
+                        }
+                )
+            }
+
+            AnimatedVisibility(
+                visible = channelToDelete != null,
+                enter = fadeIn() + scaleIn(initialScale = 0.92f),
+                exit = fadeOut() + scaleOut(targetScale = 0.92f),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(20.dp)
+            ) {
+                val targetName = channelToDelete?.name ?: ""
+                val listLabel = if (showFavorites) "Favorite" else activePlaylist.name
+
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 340.dp)
+                        .fillMaxWidth()
+                        .background(
+                            color = Color(0xE60A1220),
+                            shape = RoundedCornerShape(18.dp)
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = DangerRed.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(18.dp)
+                        )
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            "PADAM SALURAN?",
+                            color = DangerRed,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            "✕",
+                            color = Color(0xFF91A4C0),
+                            fontSize = 16.sp,
+                            modifier = Modifier
+                                .clickable { channelToDelete = null }
+                                .padding(horizontal = 4.dp)
+                        )
+                    }
+
+                    Text(
+                        "Adakah anda pasti mahu memadam siaran \"$targetName\" daripada $listLabel?",
+                        color = Color.White,
+                        fontSize = 11.sp
+                    )
+
+                    HorizontalDivider(color = Color(0x33FFFFFF))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(Modifier.weight(1f)) {
+                            AnimatedCcButton(
+                                text = "✕ TIDAK",
+                                accentColor = Color(0xFF91A4C0)
+                            ) {
+                                channelToDelete = null
+                            }
+                        }
+                        Box(Modifier.weight(1f)) {
+                            AnimatedCcButton(
+                                text = "✓ YA, PADAM",
+                                accentColor = DangerRed
+                            ) {
+                                confirmDeleteChannel()
+                            }
+                        }
+                    }
+                }
+            }
+
             // PANEL TAMBAH PLAYLIST TERAPUNG (GAYA PANEL CC)
             if (showAddDialog) {
                 Box(
@@ -2496,7 +2889,7 @@ fun MyLiveTV() {
                     if (playlistMessage.isNotBlank()) {
                         Text(
                             playlistMessage,
-                            color = Color(0xFFFF8585),
+                            color = DangerRed,
                             fontSize = 10.sp
                         )
                     }
@@ -2510,7 +2903,7 @@ fun MyLiveTV() {
                         Box(Modifier.weight(1f)) {
                             AnimatedCcButton(
                                 text = "✕ BATAL",
-                                accentColor = Color(0xFFFF8585)
+                                accentColor = DangerRed
                             ) {
                                 showAddDialog = false
                             }
@@ -2644,7 +3037,7 @@ fun MyLiveTV() {
                     if (editPlaylistMessage.isNotBlank()) {
                         Text(
                             editPlaylistMessage,
-                            color = Color(0xFFFF8585),
+                            color = DangerRed,
                             fontSize = 10.sp
                         )
                     }
@@ -2658,7 +3051,7 @@ fun MyLiveTV() {
                         Box(Modifier.weight(1f)) {
                             AnimatedCcButton(
                                 text = "✕ BATAL",
-                                accentColor = Color(0xFFFF8585)
+                                accentColor = DangerRed
                             ) {
                                 editingPlaylist = null
                             }
@@ -2745,7 +3138,7 @@ fun MyLiveTV() {
 
                     AnimatedCcButton(
                         text = "○ OFF (Tutup sari kata)",
-                        accentColor = Color(0xFFFF8585)
+                        accentColor = DangerRed
                     ) {
                         subtitleOff()
                     }
@@ -2780,7 +3173,7 @@ fun MyLiveTV() {
                     if (subtitleMessage.isNotBlank()) {
                         Text(
                             subtitleMessage,
-                            color = Color(0xFFFFC266),
+                            color = FavoriteGold,
                             fontSize = 10.sp
                         )
                     }
