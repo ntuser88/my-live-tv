@@ -790,7 +790,9 @@ private fun buildChannelRequestHeaders(channel: Channel): Map<String, String> {
         try {
             val uri = Uri.parse(channel.referrer)
             if (!uri.scheme.isNullOrBlank() && !uri.host.isNullOrBlank()) {
-                headers.putIfAbsent("Origin", "${uri.scheme}://${uri.host}")
+                if (!headers.containsKey("Origin")) {
+                    headers["Origin"] = "${uri.scheme}://${uri.host}"
+                }
             }
         } catch (_: Exception) {
         }
@@ -1643,7 +1645,7 @@ fun MyLiveTV() {
 
     // STATE PENANDA ERROR & AUTO-SKIP SALURAN ERROR
     var channelErrors by remember {
-        mutableStateOf>(emptyMap())
+        mutableStateOf(emptyMap<String, String>())
     }
     var autoSkipError by remember {
         mutableStateOf(readAutoSkipError(context))
@@ -2059,7 +2061,6 @@ fun MyLiveTV() {
 
         delay(2500)
 
-        // Pastikan keadaan tidak berubah sepanjang 2.5 saat menunggu
         if (!autoSkipError || currentChannel?.let { isSameChannel(it, failedChannel) } != true || errorMessage.isBlank()) {
             return@LaunchedEffect
         }
