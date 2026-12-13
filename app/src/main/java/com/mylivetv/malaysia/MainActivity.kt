@@ -379,10 +379,15 @@ private fun createChannelMediaSource(
     val mediaItem = MediaItem.Builder()
         .setUri(channel.url)
         .apply {
-            if (channel.url.substringBefore("?")
-                    .endsWith(".m3u8", true)
-            ) {
-                setMimeType(MimeTypes.APPLICATION_M3U8)
+            val streamUrl = channel.url.substringBefore("?")
+
+            // Sokongan HLS dan MPEG-DASH
+            when {
+                streamUrl.endsWith(".m3u8", true) ->
+                    setMimeType(MimeTypes.APPLICATION_M3U8)
+
+                streamUrl.endsWith(".mpd", true) ->
+                    setMimeType(MimeTypes.APPLICATION_MPD)
             }
 
             if (subtitleUrl.isNotBlank()) {
@@ -414,7 +419,6 @@ private fun createChannelMediaSource(
 
     return mediaSourceFactory.createMediaSource(mediaItem)
 }
-
 private fun formatPlaybackError(error: PlaybackException): String {
     var cause: Throwable? = error
 
@@ -497,6 +501,7 @@ private fun channelLogoUrl(name: String): String {
     val id = ids[name] ?: return ""
     return "https://drive.google.com/uc?export=download&id=$id"
 }
+
 private fun readSavedPlaylists(
     context: android.content.Context
 ): List<PlaylistSource> {
@@ -1037,11 +1042,6 @@ fun MyLiveTV() {
             webPageUrl = channel.pageUrl
             fullscreen = false
         } else if (channel.url.isNotBlank()) {
-            if (channel.url.substringBefore("?").endsWith(".mpd", true)) {
-                errorMessage = "Format DASH belum diaktifkan."
-                return
-            }
-
             try {
                 closeWebPlayer()
                 exoPlayer.pause()
