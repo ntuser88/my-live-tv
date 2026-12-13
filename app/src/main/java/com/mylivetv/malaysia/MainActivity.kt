@@ -1899,30 +1899,22 @@ private fun ChannelOpenBadge(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier
-                .background(Color(0xE608111E), RoundedCornerShape(12.dp))
-                .border(1.5.dp, Accent, RoundedCornerShape(12.dp))
-                .padding(horizontal = 12.dp, vertical = 7.dp)
+                .background(Color(0xE608111E), RoundedCornerShape(10.dp))
+                .border(1.2.dp, Accent, RoundedCornerShape(10.dp))
+                .padding(horizontal = 9.dp, vertical = 5.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .background(Accent.copy(alpha = 0.22f), RoundedCornerShape(8.dp))
-                    .border(1.dp, FocusChannelBorder.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "CH $channelNumber",
-                    color = Accent,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.ExtraBold
-                )
-            }
+            Text(
+                text = "CH $channelNumber",
+                color = Accent,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
             Text(
                 text = channelName,
                 color = Color.White,
-                fontSize = 13.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -3583,17 +3575,6 @@ fun MyLiveTV() {
                         fontSize = 12.sp
                     )
                 }
-            }
-
-            if (currentChannel != null && currentOpenedChannelNumber != null) {
-                ChannelOpenBadge(
-                    channelNumber = currentOpenedChannelNumber,
-                    channelName = currentChannel?.name.orEmpty(),
-                    visible = showChannelNumberOnOpen,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(12.dp)
-                )
             }
 
             if (loading || exportingPlaylist) {
@@ -5435,9 +5416,17 @@ fun MyLiveTV() {
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
                                 .padding(10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             if (currentChannel != null) {
+                                if (currentOpenedChannelNumber != null) {
+                                    ChannelOpenBadge(
+                                        channelNumber = currentOpenedChannelNumber,
+                                        channelName = currentChannel?.name.orEmpty(),
+                                        visible = showChannelNumberOnOpen
+                                    )
+                                }
                                 OverlayIconButton("CC") {
                                     refreshSubtitleTracks(exoPlayer.currentTracks)
                                     subtitleMessage = if (webPageUrl.isNotBlank())
@@ -5469,7 +5458,7 @@ fun MyLiveTV() {
                     )
 
                     AnimatedVisibility(
-                        visible = showOverlayControls || showDrawer || currentChannel == null,
+                        visible = showOverlayControls || showDrawer || currentChannel == null || showChannelNumberOnOpen,
                         enter = fadeIn(),
                         exit = fadeOut(),
                         modifier = Modifier
@@ -5510,8 +5499,18 @@ fun MyLiveTV() {
                                 }
                             }
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 if (currentChannel != null) {
+                                    if (currentOpenedChannelNumber != null) {
+                                        ChannelOpenBadge(
+                                            channelNumber = currentOpenedChannelNumber,
+                                            channelName = currentChannel?.name.orEmpty(),
+                                            visible = showChannelNumberOnOpen
+                                        )
+                                    }
                                     OverlayIconButton("CC") {
                                         refreshSubtitleTracks(exoPlayer.currentTracks)
                                         subtitleMessage = if (webPageUrl.isNotBlank())
