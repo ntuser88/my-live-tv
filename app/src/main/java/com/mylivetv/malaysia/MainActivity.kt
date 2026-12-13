@@ -82,6 +82,7 @@ data class Channel(
     val referrer: String = ""
 )
 
+// SALURAN WEBVIEW DAN SALURAN ASAL
 private val defaultChannels = listOf(
     Channel("TV1", "Nasional",
         pageUrl = "https://rtmklik.rtm.gov.my/live/tv/tv1"),
@@ -91,23 +92,53 @@ private val defaultChannels = listOf(
         pageUrl = "https://rtmklik.rtm.gov.my/live/tv/tvokey"),
     Channel("Berita RTM", "Berita",
         pageUrl = "https://rtmklik.rtm.gov.my/live/tv/beritartm"),
+
+    // SUKAN RTM - TVMALAY
     Channel("Sukan RTM", "Sukan",
-        pageUrl = "https://rtmklik.rtm.gov.my/live/tv/sukanrtm"),
+        pageUrl = "https://tvmalay.my/sukan-rtm/"),
+
     Channel("TV6", "Nasional",
         pageUrl = "https://rtmklik.rtm.gov.my/"),
+
+    // TV3 - TVMALAY
     Channel("TV3", "Hiburan",
         pageUrl = "https://tvmalay.my/tv3/"),
+
+    // 8TV - TVMALAY
     Channel("8TV", "Hiburan",
-        pageUrl = "https://browse.tonton.com.my/live/8tv"),
+        pageUrl = "https://tvmalay.my/8tv/"),
+
+    // TV9 - TVMALAY
     Channel("TV9", "Hiburan",
-        pageUrl = "https://browse.tonton.com.my/live/tv9"),
+        pageUrl = "https://tvmalay.my/tv9/"),
+
     Channel("Bernama TV", "Berita",
         pageUrl = "https://www.youtube.com/watch?v=xhOiKF1eCI0"),
+
+    // AWESOME TV - YOUTUBE
     Channel("Awesome TV", "Hiburan",
-        pageUrl = "https://awesometv.my/livetv"),
-    Channel("TV AlHijrah", "Nasional"),
-    Channel("TVS", "Nasional"),
+        pageUrl = "https://m.youtube.com/watch?v=85pkdboyVpA"),
+
+    // TV ALHIJRAH - TVMALAY
+    Channel("TV AlHijrah", "Nasional",
+        pageUrl = "https://tvmalay.my/tv-alhijrah/"),
+
+    // TVS - TVMALAY
+    Channel("TVS", "Nasional",
+        pageUrl = "https://tvmalay.my/tvs/"),
+
     Channel("Suke TV", "Hiburan")
+)
+
+// SALURAN YANG DIKHAS-KAN MENGGUNAKAN WEBVIEW
+private val webOnlyChannels = setOf(
+    "TV3",
+    "TV9",
+    "8TV",
+    "Sukan RTM",
+    "TV AlHijrah",
+    "TVS",
+    "Awesome TV"
 )
 
 private fun cleanChannelName(name: String): String {
@@ -198,35 +229,40 @@ private suspend fun loadPlaylist(): List<Channel> {
     }
 }
 
-// MERGE PLAYLIST - TV3 KINI MENYOKONG M3U DAN HEADER
+// MERGE PLAYLIST
+// TUJUH SALURAN WEBVIEW TIDAK AKAN DITIMPA OLEH PAUTAN M3U
 private fun mergeChannels(playlist: List<Channel>): List<Channel> {
     return defaultChannels.map { default ->
 
-        val match = playlist.firstOrNull {
-            cleanChannelName(it.name).equals(
-                default.name,
-                ignoreCase = true
-            )
+        val isWebOnly = webOnlyChannels.any {
+            it.equals(default.name, ignoreCase = true)
         }
 
-        if (match != null && match.url.isNotBlank()) {
+        if (isWebOnly) {
+            // Paksa saluran ini menggunakan WebView.
+            // Abaikan pautan M3U jika ada dalam playlist.
             default.copy(
-                url = match.url,
-                userAgent = match.userAgent,
-                referrer = match.referrer,
-
-                // Jika TV3 ada pautan M3U, gunakan ExoPlayer.
-                // Jika tiada, kekalkan WebView asal.
-                pageUrl = if (
-                    default.name.equals("TV3", ignoreCase = true)
-                ) {
-                    ""
-                } else {
-                    default.pageUrl
-                }
+                url = "",
+                userAgent = "",
+                referrer = ""
             )
         } else {
-            default
+            val match = playlist.firstOrNull {
+                cleanChannelName(it.name).equals(
+                    default.name,
+                    ignoreCase = true
+                )
+            }
+
+            if (match != null && match.url.isNotBlank()) {
+                default.copy(
+                    url = match.url,
+                    userAgent = match.userAgent,
+                    referrer = match.referrer
+                )
+            } else {
+                default
+            }
         }
     }
 }
@@ -723,16 +759,22 @@ fun MyLiveTV() {
         }
     }
 
+    // PEMILIHAN PEMAIN
+    // WEBVIEW UNTUK TUJUH SALURAN YANG DITETAPKAN
     fun playChannel(channel: Channel) {
         errorMessage = ""
         detectedStreamUrl = ""
 
-        if (
-            channel.name.equals("TV3", ignoreCase = true) &&
-            channel.pageUrl.isNotBlank()
-        ) {
+        val useWebView = webOnlyChannels.any {
+            it.equals(channel.name, ignoreCase = true)
+        }
+
+        if (useWebView && channel.pageUrl.isNotBlank()) {
+            // Tutup pemain ExoPlayer dan buka halaman WebView.
             closeWebPlayer()
             exoPlayer.pause()
+            exoPlayer.clearMediaItems()
+
             currentChannel = channel
             webPageUrl = channel.pageUrl
             fullscreen = false
@@ -768,8 +810,11 @@ fun MyLiveTV() {
             }
 
         } else if (channel.pageUrl.isNotBlank()) {
+            // Saluran lain yang mempunyai pageUrl kekal menggunakan WebView.
             closeWebPlayer()
             exoPlayer.pause()
+            exoPlayer.clearMediaItems()
+
             currentChannel = channel
             webPageUrl = channel.pageUrl
             fullscreen = false
