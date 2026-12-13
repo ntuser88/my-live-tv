@@ -1,3 +1,4 @@
+
 package com.mylivetv.malaysia
 
 import android.content.Intent
@@ -453,6 +454,7 @@ private fun savePlaylists(
         "my_live_tv_playlists", android.content.Context.MODE_PRIVATE
     ).edit().putString("items", array.toString()).apply()
 }
+
 class MainActivity : ComponentActivity() {
     private var customView: View? = null
     private var customViewCallback:
@@ -707,6 +709,7 @@ private fun WebChannelView(
         }
     )
 }
+
 @Composable
 fun MyLiveTV() {
     val context = LocalContext.current
@@ -740,6 +743,10 @@ fun MyLiveTV() {
     var detectedStreamUrl by remember { mutableStateOf("") }
 
     var showPlaylistMenu by remember { mutableStateOf(false) }
+
+    // State baharu untuk minimize menu utama
+    var menuMinimized by remember { mutableStateOf(false) }
+
     var showAddDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var newPlaylistUrl by remember { mutableStateOf("") }
@@ -1037,64 +1044,96 @@ fun MyLiveTV() {
                 )
             }
         } else {
+
             Row(
                 Modifier.fillMaxSize().background(DarkBg)
             ) {
+                // PANEL KIRI: MENU DAN SENARAI PLAYLIST/SALURAN
                 Column(
                     Modifier.width(210.dp).fillMaxHeight()
                         .background(Color(0xFF0D1729)).padding(12.dp)
                 ) {
-                    Text(
-                        "MY LIVE TV",
-                        color = Accent,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Text(
-                        "MALAYSIA • LIVE STREAM",
-                        color = Color(0xFF8B9BB3),
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-
-                    Spacer(Modifier.height(18.dp))
-                    Text(
-                        "MENU UTAMA",
-                        color = Color(0xFF8B9BB3),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(Modifier.height(8.dp))
-
-                    Button(
-                        onClick = { showPlaylistMenu = false },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (!showPlaylistMenu)
-                                Color(0xFF123B55) else CardBg
-                        ),
-                        shape = RoundedCornerShape(10.dp)
+                    // HEADER MENU: BOLEH MINIMIZE
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("▣  LIVE TV", fontSize = 11.sp)
+                        if (!menuMinimized) {
+                            Column {
+                                Text(
+                                    "MY LIVE TV",
+                                    color = Accent,
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Text(
+                                    "MALAYSIA • LIVE STREAM",
+                                    color = Color(0xFF8B9BB3),
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = {
+                                menuMinimized = !menuMinimized
+                            }
+                        ) {
+                            Text(
+                                if (menuMinimized) "☰" else "‹",
+                                color = Accent,
+                                fontSize = 25.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
 
-                    Button(
-                        onClick = {
-                            showPlaylistMenu = true
-                            playlistMessage = ""
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (showPlaylistMenu)
-                                Color(0xFF123B55) else CardBg
-                        ),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text("☷  PLAYLIST SAYA", fontSize = 11.sp)
+                    // NAVIGASI UTAMA DISEMBUNYIKAN APABILA MINIMIZE
+                    if (!menuMinimized) {
+                        Spacer(Modifier.height(18.dp))
+
+                        Text(
+                            "MENU UTAMA",
+                            color = Color(0xFF8B9BB3),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        Spacer(Modifier.height(8.dp))
+
+                        Button(
+                            onClick = { showPlaylistMenu = false },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (!showPlaylistMenu)
+                                    Color(0xFF123B55) else CardBg
+                            ),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("▣  LIVE TV", fontSize = 11.sp)
+                        }
+
+                        Button(
+                            onClick = {
+                                showPlaylistMenu = true
+                                playlistMessage = ""
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (showPlaylistMenu)
+                                    Color(0xFF123B55) else CardBg
+                            ),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("☷  PLAYLIST SAYA", fontSize = 11.sp)
+                        }
                     }
 
                     Spacer(Modifier.height(14.dp))
 
+                    // PAPARAN SALURAN
                     if (!showPlaylistMenu) {
                         Text(
                             activePlaylist.name.uppercase(),
@@ -1102,6 +1141,7 @@ fun MyLiveTV() {
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold
                         )
+
                         Spacer(Modifier.height(8.dp))
 
                         LazyColumn(
@@ -1148,7 +1188,9 @@ fun MyLiveTV() {
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     ChannelLogo(channel, 42.dp)
+
                                     Spacer(Modifier.width(9.dp))
+
                                     Column(Modifier.weight(1f)) {
                                         Text(
                                             channel.name,
@@ -1156,15 +1198,18 @@ fun MyLiveTV() {
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold
                                         )
+
                                         Text(
                                             if (channel.url.isNotBlank())
-                                                "● M3U STREAM" else "● WEB PLAYER",
+                                                "● M3U STREAM"
+                                            else "● WEB PLAYER",
                                             color = if (channel.url.isNotBlank())
                                                 Color(0xFF65E6A5)
                                             else Color(0xFF91A4C0),
                                             fontSize = 8.sp
                                         )
                                     }
+
                                     if (selected) {
                                         Text("✓", color = Accent)
                                     }
@@ -1181,7 +1226,8 @@ fun MyLiveTV() {
                             )
                         ) {
                             Text(
-                                if (loading) "MEMUAT..." else "↻ REFRESH PLAYLIST",
+                                if (loading) "MEMUAT..."
+                                else "↻ REFRESH PLAYLIST",
                                 fontSize = 10.sp
                             )
                         }
@@ -1194,6 +1240,7 @@ fun MyLiveTV() {
                                 .padding(top = 8.dp)
                         )
                     } else {
+                        // PENGURUSAN PLAYLIST
                         Column(
                             Modifier.weight(1f).verticalScroll(
                                 rememberScrollState()
@@ -1205,16 +1252,19 @@ fun MyLiveTV() {
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold
                             )
+
                             Spacer(Modifier.height(10.dp))
 
                             playlists.forEach { source ->
-                                val active = activePlaylist.id == source.id
+                                val active =
+                                    activePlaylist.id == source.id
 
                                 Column(
                                     Modifier.fillMaxWidth()
                                         .padding(bottom = 9.dp)
                                         .background(
-                                            if (active) SelectedChannelBg else CardBg,
+                                            if (active) SelectedChannelBg
+                                            else CardBg,
                                             RoundedCornerShape(12.dp)
                                         )
                                         .border(
@@ -1230,8 +1280,14 @@ fun MyLiveTV() {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text("☷", color = Accent, fontSize = 18.sp)
+                                        Text(
+                                            "☷",
+                                            color = Accent,
+                                            fontSize = 18.sp
+                                        )
+
                                         Spacer(Modifier.width(8.dp))
+
                                         Text(
                                             source.name,
                                             color = Color.White,
@@ -1239,24 +1295,32 @@ fun MyLiveTV() {
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier.weight(1f)
                                         )
+
                                         if (active) {
-                                            Text("✓", color = Color(0xFF65E6A5))
+                                            Text(
+                                                "✓",
+                                                color = Color(0xFF65E6A5)
+                                            )
                                         }
                                     }
 
                                     Text(
-                                        if (source.isMain) "Playlist asal MY LIVE TV"
+                                        if (source.isMain)
+                                            "Playlist asal MY LIVE TV"
                                         else "Playlist M3U tambahan",
                                         color = Color(0xFF91A4C0),
                                         fontSize = 9.sp,
                                         modifier = Modifier.padding(
-                                            start = 26.dp, top = 4.dp
+                                            start = 26.dp,
+                                            top = 4.dp
                                         )
                                     )
 
                                     if (!source.isMain) {
                                         TextButton(
-                                            onClick = { deletePlaylist(source) },
+                                            onClick = {
+                                                deletePlaylist(source)
+                                            },
                                             contentPadding = PaddingValues(0.dp)
                                         ) {
                                             Text(
@@ -1286,6 +1350,7 @@ fun MyLiveTV() {
                         }
 
                         Spacer(Modifier.height(6.dp))
+
                         Text(
                             "${playlists.size} playlist disimpan",
                             color = Color(0xFF8B9BB3),
@@ -1295,6 +1360,7 @@ fun MyLiveTV() {
                     }
                 }
 
+                // PANEL KANAN: PAPARAN VIDEO
                 Column(
                     Modifier.weight(1f).fillMaxHeight()
                         .background(DarkBg).padding(18.dp)
@@ -1306,12 +1372,14 @@ fun MyLiveTV() {
                     ) {
                         Column {
                             Text(
-                                if (showPlaylistMenu) "PENGURUSAN PLAYLIST"
+                                if (showPlaylistMenu)
+                                    "PENGURUSAN PLAYLIST"
                                 else "MY LIVE TV",
                                 color = Color.White,
                                 fontSize = 24.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
+
                             Text(
                                 if (showPlaylistMenu)
                                     "Tambah dan urus senarai M3U anda"
@@ -1323,12 +1391,17 @@ fun MyLiveTV() {
                         }
 
                         if (!showPlaylistMenu) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Box(
                                     Modifier.background(
                                         Color(0xFF38202B),
                                         RoundedCornerShape(20.dp)
-                                    ).padding(horizontal = 12.dp, vertical = 7.dp)
+                                    ).padding(
+                                        horizontal = 12.dp,
+                                        vertical = 7.dp
+                                    )
                                 ) {
                                     Text(
                                         "● LIVE TV",
@@ -1340,13 +1413,17 @@ fun MyLiveTV() {
 
                                 if (currentChannel != null) {
                                     Spacer(Modifier.width(10.dp))
+
                                     Button(
                                         onClick = {
                                             fullscreen = true
-                                            if (webPageUrl.isBlank()) exoPlayer.play()
+                                            if (webPageUrl.isBlank()) {
+                                                exoPlayer.play()
+                                            }
                                         },
                                         contentPadding = PaddingValues(
-                                            horizontal = 12.dp, vertical = 8.dp
+                                            horizontal = 12.dp,
+                                            vertical = 8.dp
                                         )
                                     ) {
                                         Text("⛶ PENUH", fontSize = 11.sp)
@@ -1361,26 +1438,33 @@ fun MyLiveTV() {
                     if (showPlaylistMenu) {
                         Column(
                             Modifier.fillMaxSize().background(
-                                Color(0xFF0D1729), RoundedCornerShape(18.dp)
+                                Color(0xFF0D1729),
+                                RoundedCornerShape(18.dp)
                             ).padding(24.dp),
                             verticalArrangement = Arrangement.Center,
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text("☷", color = Accent, fontSize = 52.sp)
+
                             Spacer(Modifier.height(12.dp))
+
                             Text(
                                 "PLAYLIST SAYA",
                                 color = Color.White,
                                 fontSize = 24.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
+
                             Spacer(Modifier.height(8.dp))
+
                             Text(
                                 "Pilih playlist di sebelah kiri untuk memuatkan salurannya.",
                                 color = Color(0xFF8B9BB3),
                                 fontSize = 13.sp
                             )
+
                             Spacer(Modifier.height(18.dp))
+
                             Button(
                                 onClick = {
                                     newPlaylistName = ""
@@ -1391,8 +1475,10 @@ fun MyLiveTV() {
                             ) {
                                 Text("+ TAMBAH PLAYLIST M3U")
                             }
+
                             if (playlistMessage.isNotBlank()) {
                                 Spacer(Modifier.height(12.dp))
+
                                 Text(
                                     playlistMessage,
                                     color = Color(0xFF65E6A5),
@@ -1408,7 +1494,8 @@ fun MyLiveTV() {
                                     RoundedCornerShape(18.dp)
                                 )
                                 .border(
-                                    1.dp, Color(0xFF24364D),
+                                    1.dp,
+                                    Color(0xFF24364D),
                                     RoundedCornerShape(18.dp)
                                 ),
                             contentAlignment = Alignment.Center
@@ -1418,13 +1505,16 @@ fun MyLiveTV() {
                                     WebChannelView(
                                         url = webPageUrl,
                                         modifier = Modifier.fillMaxSize(),
-                                        onWebViewCreated = { webViewRef = it },
+                                        onWebViewCreated = {
+                                            webViewRef = it
+                                        },
                                         onStreamUrlDetected = {
                                             detectedStreamUrl = it
                                         },
                                         onShowCustomView = { view, callback ->
                                             mainActivity?.showWebCustomView(
-                                                view, callback
+                                                view,
+                                                callback
                                             )
                                         },
                                         onHideCustomView = {
@@ -1440,28 +1530,40 @@ fun MyLiveTV() {
                                                 useController = true
                                             }
                                         },
-                                        update = { it.player = exoPlayer }
+                                        update = {
+                                            it.player = exoPlayer
+                                        }
                                     )
                                 }
                             } else {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
-                                    Text("▶", color = Accent, fontSize = 54.sp)
+                                    Text(
+                                        "▶",
+                                        color = Accent,
+                                        fontSize = 54.sp
+                                    )
+
                                     Spacer(Modifier.height(16.dp))
+
                                     Text(
                                         "MY LIVE TV",
                                         color = Color.White,
                                         fontSize = 28.sp,
                                         fontWeight = FontWeight.ExtraBold
                                     )
+
                                     Spacer(Modifier.height(8.dp))
+
                                     Text(
                                         "Pilih saluran untuk mula menonton",
                                         color = Color(0xFF8B9BB3),
                                         fontSize = 13.sp
                                     )
+
                                     Spacer(Modifier.height(16.dp))
+
                                     Text(
                                         "${channels.size} SALURAN • ${activePlaylist.name.uppercase()}",
                                         color = Accent,
@@ -1481,6 +1583,7 @@ fun MyLiveTV() {
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
                             )
+
                             SelectionContainer {
                                 Text(
                                     detectedStreamUrl,
@@ -1488,17 +1591,22 @@ fun MyLiveTV() {
                                     fontSize = 10.sp
                                 )
                             }
+
                             Spacer(Modifier.height(8.dp))
                         }
 
                         if (loading) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 CircularProgressIndicator(
                                     Modifier.size(18.dp),
                                     color = Accent,
                                     strokeWidth = 2.dp
                                 )
+
                                 Spacer(Modifier.width(10.dp))
+
                                 Text(
                                     "Memuat playlist...",
                                     color = Color.White,
