@@ -339,24 +339,28 @@ private fun channelColor(name: String): Color {
     }
 }
 
-// LOGO SALURAN
+// LOGO 14 SALURAN DARIPADA GOOGLE DRIVE
 private fun channelLogoUrl(name: String): String {
-    val files = mapOf(
-        "TV1" to "RTM TV1 logo 2013.png",
-        "TV2" to "TV2 RTM.png",
-        "TV Okey" to "TV Okey RTM.png",
-        "Berita RTM" to "Logo Berita RTM.png",
-        "Sukan RTM" to "RTM Sports.png",
-        "TV6" to "TV6 Logo.jpg",
-        "8TV" to "Logo 8TV Malaysia.png",
-        "TV9" to "TV9 Malaysia Logo 2021.png",
-        "TVS" to "TVS logo (2024).png"
+    val fileIds = mapOf(
+        "8TV" to "12y4GnOPogrRCJjtcaZssNQv6FViGh6aN",
+        "Awesome TV" to "1nRRO6iTdj9CVe7Be1PJbAlJbNd23J0gf",
+        "Berita RTM" to "1xP4zHQAJQCrX4Vfwovh60LPYky93jGnA",
+        "Bernama TV" to "1VDFy4JtMVWO1xJQvdCQjpAsKG-1XTiZY",
+        "TV Okey" to "1TBuFm1ibp5IeWQQmv91G9IRFM4KiFuNo",
+        "Sukan RTM" to "1CKs8a2ZsFUlRjx8bKNGZ7gKkKwdb28TT",
+        "Suke TV" to "1Kp6jvlhq7kO5coBrGp1i4zgSOl9KvCAF",
+        "TV1" to "1x4Tyo3s_pzWTUZLfpUT5Vd2H7n_SO_PG",
+        "TV2" to "1VcS1UhF9Q_EgGmAvmfAoUnogWl0lMJD1",
+        "TV3" to "1dgEuyVJDXgEokC_dZOIvriElXJ5LWhxT",
+        "TV9" to "1tHVizVbNoniPwqP3WFPF-8Q4svHLThcz",
+        "TV AlHijrah" to "1ttpcUUqzH3BEG89rxjPvV7Q0bXYAPCNc",
+        "TVS" to "12WwAgAK8hovuBQGmJJJ5ssbXc1hCJZCY",
+        "TV6" to "1yDp-8Y6y3prvjM4ExsTqgJeUYhOwNTqD"
     )
 
-    val file = files[name] ?: return ""
+    val fileId = fileIds[name] ?: return ""
 
-    return "https://commons.wikimedia.org/wiki/Special:FilePath/" +
-        Uri.encode(file)
+    return "https://drive.google.com/uc?export=download&id=$fileId"
 }
 
 class MainActivity : ComponentActivity() {
@@ -368,7 +372,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-// PAPARAN LOGO BAHARU
+// PAPARAN LOGO GOOGLE DRIVE
 @Composable
 private fun ChannelLogo(
     channel: Channel,
@@ -378,17 +382,24 @@ private fun ChannelLogo(
         mutableStateOf<Bitmap?>(null)
     }
 
+    var logoLoaded by remember(channel.name) {
+        mutableStateOf(false)
+    }
+
     val logoUrl = remember(channel.name) {
         channelLogoUrl(channel.name)
     }
 
     LaunchedEffect(logoUrl) {
         logoBitmap = null
+        logoLoaded = false
 
         if (logoUrl.isNotBlank()) {
             logoBitmap = withContext(Dispatchers.IO) {
+                var connection: HttpURLConnection? = null
+
                 try {
-                    val connection =
+                    connection =
                         URL(logoUrl).openConnection()
                             as HttpURLConnection
 
@@ -399,32 +410,38 @@ private fun ChannelLogo(
 
                     connection.setRequestProperty(
                         "User-Agent",
-                        "Mozilla/5.0 (Linux; Android 15) " +
-                            "AppleWebKit/537.36 " +
-                            "(KHTML, like Gecko) Chrome/131.0.0.0 " +
-                            "Mobile Safari/537.36"
+                        DEFAULT_USER_AGENT
                     )
 
                     connection.setRequestProperty(
                         "Accept",
-                        "image/png,image/jpeg,image/webp,image/*,*/*"
+                        "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
                     )
 
-                    try {
-                        if (connection.responseCode in 200..299) {
-                            connection.inputStream.use { stream ->
-                                BitmapFactory.decodeStream(stream)
-                            }
-                        } else {
-                            null
+                    val responseCode = connection.responseCode
+                    val contentType =
+                        connection.contentType?.lowercase() ?: ""
+
+                    if (
+                        responseCode in 200..299 &&
+                        contentType.startsWith("image/")
+                    ) {
+                        connection.inputStream.use { stream ->
+                            BitmapFactory.decodeStream(stream)
                         }
-                    } finally {
-                        connection.disconnect()
+                    } else {
+                        null
                     }
                 } catch (_: Exception) {
                     null
+                } finally {
+                    connection?.disconnect()
                 }
             }
+
+            logoLoaded = true
+        } else {
+            logoLoaded = true
         }
     }
 
