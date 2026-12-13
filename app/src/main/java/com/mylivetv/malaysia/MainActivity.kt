@@ -2160,6 +2160,8 @@ fun MyLiveTV() {
     var isLocalEditing by remember { mutableStateOf(false) }
 
     var channelToDelete by remember { mutableStateOf<Channel?>(null) }
+    var channelToDeleteIndex by remember { mutableStateOf(-1) }
+    var pendingPostDeleteFocusIndex by remember { mutableStateOf<Int?>(null) }
 
     var showExportDialog by remember { mutableStateOf(false) }
     var exportingPlaylist by remember { mutableStateOf(false) }
@@ -2432,39 +2434,6 @@ fun MyLiveTV() {
         mainActivity?.finishAffinity() ?: mainActivity?.finish()
     }
 
-    fun confirmDeleteChannel() {
-        val target = channelToDelete ?: return
-        channelErrors = channelErrors - channelDeleteKey(target)
-        val currentFolderId = activeFolderId
-
-        if (showFavorites) {
-            val updatedFavs = favoriteChannels.filterNot { isSameChannel(it, target) }
-            favoriteChannels = updatedFavs
-            saveFavoriteChannels(context, updatedFavs)
-            toastMessage = "✓ ${target.name} dipadam dari Favorite."
-        } else if (currentFolderId != null) {
-            val folderName = folders.firstOrNull { it.id == currentFolderId }?.name ?: "Folder"
-            val updatedList = folderChannels[currentFolderId].orEmpty().filterNot { isSameChannel(it, target) }
-            val updatedMap = if (updatedList.isEmpty()) {
-                folderChannels - currentFolderId
-            } else {
-                folderChannels + (currentFolderId to updatedList)
-            }
-            folderChannels = updatedMap
-            saveFolderChannels(context, updatedMap)
-            toastMessage = "✓ ${target.name} dipadam dari $folderName."
-        } else {
-            channels = channels.filterNot { isSameChannel(it, target) }
-            saveDeletedChannel(context, activePlaylist.id, target)
-            toastMessage = "✓ ${target.name} dipadam dari ${activePlaylist.name}."
-        }
-
-        if (currentChannel != null && isSameChannel(currentChannel!!, target)) {
-            closePlayer()
-        }
-        channelToDelete = null
-    }
-
     // SIMPAN FAIL M3U YANG DIEKSPORT
     val exportFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("*/*")
@@ -2672,6 +2641,58 @@ fun MyLiveTV() {
 
             matchCategory && matchSearch
         }
+    }
+
+    fun cancelDeleteChannel() {
+        if (channelToDeleteIndex >= 0 && filteredChannels.isNotEmpty()) {
+            pendingPostDeleteFocusIndex = channelToDeleteIndex.coerceIn(0, filteredChannels.lastIndex)
+        }
+        channelToDelete = null
+        channelToDeleteIndex = -1
+    }
+
+    fun confirmDeleteChannel() {
+        val target = channelToDelete ?: return
+        val deletedIdx = channelToDeleteIndex
+        val remainingCount = (filteredChannels.size - 1).coerceAtLeast(0)
+
+        channelErrors = channelErrors - channelDeleteKey(target)
+        val currentFolderId = activeFolderId
+
+        if (showFavorites) {
+            val updatedFavs = favoriteChannels.filterNot { isSameChannel(it, target) }
+            favoriteChannels = updatedFavs
+            saveFavoriteChannels(context, updatedFavs)
+            toastMessage = "✓ ${target.name} dipadam dari Favorite."
+        } else if (currentFolderId != null) {
+            val folderName = folders.firstOrNull { it.id == currentFolderId }?.name ?: "Folder"
+            val updatedList = folderChannels[currentFolderId].orEmpty().filterNot { isSameChannel(it, target) }
+            val updatedMap = if (updatedList.isEmpty()) {
+                folderChannels - currentFolderId
+            } else {
+                folderChannels + (currentFolderId to updatedList)
+            }
+            folderChannels = updatedMap
+            saveFolderChannels(context, updatedMap)
+            toastMessage = "✓ ${target.name} dipadam dari $folderName."
+        } else {
+            channels = channels.filterNot { isSameChannel(it, target) }
+            saveDeletedChannel(context, activePlaylist.id, target)
+            toastMessage = "✓ ${target.name} dipadam dari ${activePlaylist.name}."
+        }
+
+        if (currentChannel != null && isSameChannel(currentChannel!!, target)) {
+            closePlayer()
+        }
+
+        // Kekalkan fokus & skrol pada saluran sebelum yang dipadam atau saluran terakhir yang tinggal
+        pendingPostDeleteFocusIndex = if (remainingCount > 0 && deletedIdx >= 0) {
+            (deletedIdx - 1).coerceIn(0, remainingCount - 1)
+        } else {
+            null
+        }
+        channelToDelete = null
+        channelToDeleteIndex = -1
     }
 
     // CARI SALURAN MENGIKUT NOMBOR YANG DITAIP PADA REMOTE TV
@@ -3510,6 +3531,7 @@ fun MyLiveTV() {
         val settingsScrollState = rememberScrollState()
         val tvTabFocusRequester = remember { FocusRequester() }
         val activeChannelFocusRequester = remember { FocusRequester() }
+        val postDeleteFocusRequester = remember { FocusRequester() }
 
         val activeChannelIndex = remember(filteredChannels, currentChannel) {
             val cur = currentChannel ?: return@remember -1
@@ -3517,9 +3539,37 @@ fun MyLiveTV() {
         }
         val targetFocusIndex = if (activeChannelIndex >= 0) activeChannelIndex else 0
 
-        // Pulangkan fokus D-Pad & scroll ke saluran aktif setiap kali menu dibuka semula di Android TV
+        // Kekalkan fokus & kedudukan skrol pada saluran sebelum yang dipadam atau yang terakhir
+        LaunchedEffect(pendingPostDeleteFocusIndex, hasModalOpen, showPlaylistMenu) {
+            val targetIdx = pendingPostDeleteFocusIndex
+            if (targetIdx != null && !hasModalOpen && !showPlaylistMenu) {
+                if (filteredChannels.isNotEmpty()) {
+                    val safeIdx = targetIdx.coerceIn(0, filteredChannels.lastIndex)
+                    val isAlreadyVisible = channelListState.layoutInfo.visibleItemsInfo.any {
+                        it.index == safeIdx
+                    }
+                    if (!isAlreadyVisible) {
+                        runCatching { channelListState.scrollToItem(safeIdx) }
+                    }
+                    delay(70)
+                    val focused = runCatching {
+                        postDeleteFocusRequester.requestFocus()
+                        true
+                    }.getOrDefault(false)
+                    if (!focused) {
+                        runCatching { tvTabFocusRequester.requestFocus() }
+                    }
+                } else {
+                    delay(70)
+                    runCatching { tvTabFocusRequester.requestFocus() }
+                }
+                pendingPostDeleteFocusIndex = null
+            }
+        }
+
+        // Pulangkan fokus D-Pad & scroll ke saluran aktif apabila menu dibuka semula di Android TV
         LaunchedEffect(showDrawer, isOverlayDrawer, hasModalOpen) {
-            if (isOverlayDrawer && showDrawer && !hasModalOpen) {
+            if (isOverlayDrawer && showDrawer && !hasModalOpen && pendingPostDeleteFocusIndex == null) {
                 if (!showPlaylistMenu && filteredChannels.isNotEmpty()) {
                     runCatching {
                         channelListState.scrollToItem(targetFocusIndex)
@@ -4310,11 +4360,21 @@ fun MyLiveTV() {
                             mutableStateOf(false)
                         }
 
-                        val rowFocusModifier = if (idx == targetFocusIndex) {
-                            Modifier.focusRequester(activeChannelFocusRequester)
-                        } else {
-                            Modifier
-                        }
+                        val rowFocusModifier = Modifier
+                            .then(
+                                if (idx == targetFocusIndex) {
+                                    Modifier.focusRequester(activeChannelFocusRequester)
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .then(
+                                if (idx == pendingPostDeleteFocusIndex) {
+                                    Modifier.focusRequester(postDeleteFocusRequester)
+                                } else {
+                                    Modifier
+                                }
+                            )
 
                         // Helper supaya D-Pad scroll ke item seterusnya/sebelumnya apabila fokus berada pada butang Add to / Delete
                         val actionButtonDpadScrollModifier = Modifier.onPreviewKeyEvent { keyEvent ->
@@ -4520,7 +4580,10 @@ fun MyLiveTV() {
                                     )
                                     .onFocusChanged { delFocused = it.isFocused }
                                     .focusable()
-                                    .clickable { channelToDelete = channel }
+                                    .clickable {
+                                        channelToDeleteIndex = idx
+                                        channelToDelete = channel
+                                    }
                                     .padding(horizontal = 7.dp, vertical = 5.dp),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -4883,7 +4946,7 @@ fun MyLiveTV() {
                     showCreateFolderDialog -> showCreateFolderDialog = false
                     editingFolder != null -> editingFolder = null
                     showExportDialog -> showExportDialog = false
-                    channelToDelete != null -> channelToDelete = null
+                    channelToDelete != null -> cancelDeleteChannel()
                     showAddDialog -> showAddDialog = false
                     editingPlaylist != null -> editingPlaylist = null
                     showSubtitleDialog -> showSubtitleDialog = false
@@ -5846,7 +5909,7 @@ fun MyLiveTV() {
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
                         ) {
-                            channelToDelete = null
+                            cancelDeleteChannel()
                         }
                 )
             }
@@ -5864,6 +5927,12 @@ fun MyLiveTV() {
                     showFavorites -> "Favorite"
                     activeFolderId != null -> folders.firstOrNull { it.id == activeFolderId }?.name ?: "Folder"
                     else -> activePlaylist.name
+                }
+                val cancelDeleteFocusRequester = remember { FocusRequester() }
+
+                LaunchedEffect(Unit) {
+                    delay(60)
+                    runCatching { cancelDeleteFocusRequester.requestFocus() }
                 }
 
                 Column(
@@ -5898,7 +5967,7 @@ fun MyLiveTV() {
                             color = Color(0xFF91A4C0),
                             fontSize = 16.sp,
                             modifier = Modifier
-                                .clickable { channelToDelete = null }
+                                .clickable { cancelDeleteChannel() }
                                 .padding(horizontal = 4.dp)
                         )
                     }
@@ -5918,9 +5987,10 @@ fun MyLiveTV() {
                         Box(Modifier.weight(1f)) {
                             AnimatedCcButton(
                                 text = "✕ TIDAK",
-                                accentColor = Color(0xFF91A4C0)
+                                accentColor = Color(0xFF91A4C0),
+                                modifier = Modifier.focusRequester(cancelDeleteFocusRequester)
                             ) {
-                                channelToDelete = null
+                                cancelDeleteChannel()
                             }
                         }
                         Box(Modifier.weight(1f)) {
