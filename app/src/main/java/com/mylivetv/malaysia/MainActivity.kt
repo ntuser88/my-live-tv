@@ -198,27 +198,35 @@ private suspend fun loadPlaylist(): List<Channel> {
     }
 }
 
+// MERGE PLAYLIST - TV3 KINI MENYOKONG M3U DAN HEADER
 private fun mergeChannels(playlist: List<Channel>): List<Channel> {
     return defaultChannels.map { default ->
-        if (default.name.equals("TV3", ignoreCase = true)) {
-            default
-        } else {
-            val match = playlist.firstOrNull {
-                cleanChannelName(it.name).equals(
-                    default.name,
-                    ignoreCase = true
-                )
-            }
 
-            if (match != null) {
-                default.copy(
-                    url = match.url,
-                    userAgent = match.userAgent,
-                    referrer = match.referrer
-                )
-            } else {
-                default
-            }
+        val match = playlist.firstOrNull {
+            cleanChannelName(it.name).equals(
+                default.name,
+                ignoreCase = true
+            )
+        }
+
+        if (match != null && match.url.isNotBlank()) {
+            default.copy(
+                url = match.url,
+                userAgent = match.userAgent,
+                referrer = match.referrer,
+
+                // Jika TV3 ada pautan M3U, gunakan ExoPlayer.
+                // Jika tiada, kekalkan WebView asal.
+                pageUrl = if (
+                    default.name.equals("TV3", ignoreCase = true)
+                ) {
+                    ""
+                } else {
+                    default.pageUrl
+                }
+            )
+        } else {
+            default
         }
     }
 }
