@@ -60,6 +60,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
@@ -84,8 +86,10 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -2042,6 +2046,7 @@ fun MyLiveTV() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val mainActivity = context as? MainActivity
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     val exoPlayer = remember { ExoPlayer.Builder(context).build() }
 
@@ -2114,7 +2119,7 @@ fun MyLiveTV() {
     var subtitleUrl by remember { mutableStateOf("") }
     var subtitleMessage by remember { mutableStateOf("") }
 
-    // STATE NAVIGASI ADAPTIF & CARIAN TERUS
+    // STATE NAVIGASI ADAPTIF & CARIAN 2 MOD (NAVIGASI vs MENAIP)
     var showPlaylistMenu by remember {
         mutableStateOf(readShowPlaylistMenu(context))
     }
@@ -2124,7 +2129,7 @@ fun MyLiveTV() {
     var showDrawer by remember { mutableStateOf(true) }
     var showOverlayControls by remember { mutableStateOf(true) }
     var searchQuery by remember { mutableStateOf("") }
-    var isSearchInputFocused by remember { mutableStateOf(false) }
+    var isSearchTypingMode by remember { mutableStateOf(false) }
 
     // STATE DIALOG PENGESAHAN KELUAR APLIKASI (YA / TIDAK)
     var showExitDialog by remember { mutableStateOf(false) }
@@ -2173,6 +2178,15 @@ fun MyLiveTV() {
         showExportDialog || channelToDelete != null ||
         showAddDialog || editingPlaylist != null ||
         showSubtitleDialog
+
+    LaunchedEffect(showDrawer, hasModalOpen) {
+        if (!showDrawer || hasModalOpen) {
+            if (isSearchTypingMode) {
+                isSearchTypingMode = false
+                keyboardController?.hide()
+            }
+        }
+    }
 
     val validFolderIds = remember(folders) { folders.map { it.id }.toSet() }
     val ungroupedPlaylists = remember(playlists, validFolderIds) {
@@ -2721,7 +2735,7 @@ fun MyLiveTV() {
     }
 
     fun handleRemoteDigitPress(digit: Int) {
-        if (hasModalOpen || isSearchInputFocused) return
+        if (hasModalOpen || isSearchTypingMode) return
         if (numberDialBuffer.length >= 4) {
             numberDialBuffer = digit.toString()
         } else {
@@ -2854,6 +2868,7 @@ fun MyLiveTV() {
         selectedCategory = "Semua"
         saveLastCategory(context, "Semua")
         searchQuery = ""
+        isSearchTypingMode = false
 
         refreshPlaylist(source, restoreLastChannel = false)
     }
@@ -3523,7 +3538,10 @@ fun MyLiveTV() {
         var offFocused by remember { mutableStateOf(false) }
         var refreshFocused by remember { mutableStateOf(false) }
         var reorderFocused by remember { mutableStateOf(false) }
-        var searchFocused by remember { mutableStateOf(false) }
+        var searchBtnFocused by remember { mutableStateOf(false) }
+        var searchInputFocused by remember { mutableStateOf(false) }
+        var clearSearchFocused by remember { mutableStateOf(false) }
+        var doneTypingFocused by remember { mutableStateOf(false) }
         var settingFocused by remember { mutableStateOf(false) }
         var closeDrawerFocused by remember { mutableStateOf(false) }
 
@@ -3532,6 +3550,24 @@ fun MyLiveTV() {
         val tvTabFocusRequester = remember { FocusRequester() }
         val activeChannelFocusRequester = remember { FocusRequester() }
         val postDeleteFocusRequester = remember { FocusRequester() }
+        val searchButtonFocusRequester = remember { FocusRequester() }
+        val searchInputFocusRequester = remember { FocusRequester() }
+        var wasSearchTypingMode by remember { mutableStateOf(false) }
+
+        // Kawal pertukaran antara Mod Navigasi Butang Search dan Mod Menaip + Papan Kekunci
+        LaunchedEffect(isSearchTypingMode) {
+            if (isSearchTypingMode) {
+                wasSearchTypingMode = true
+                delay(60)
+                runCatching { searchInputFocusRequester.requestFocus() }
+                keyboardController?.show()
+            } else if (wasSearchTypingMode) {
+                wasSearchTypingMode = false
+                keyboardController?.hide()
+                delay(60)
+                runCatching { searchButtonFocusRequester.requestFocus() }
+            }
+        }
 
         val activeChannelIndex = remember(filteredChannels, currentChannel) {
             val cur = currentChannel ?: return@remember -1
@@ -3627,6 +3663,7 @@ fun MyLiveTV() {
                         .onFocusChanged { tvFocused = it.isFocused }
                         .focusable()
                         .clickable {
+                            isSearchTypingMode = false
                             showPlaylistMenu = false
                             saveShowPlaylistMenu(context, false)
                         }
@@ -3666,6 +3703,7 @@ fun MyLiveTV() {
                         .onFocusChanged { offFocused = it.isFocused }
                         .focusable()
                         .clickable {
+                            isSearchTypingMode = false
                             val nextState = !autoSkipError
                             autoSkipError = nextState
                             saveAutoSkipError(context, nextState)
@@ -3713,7 +3751,10 @@ fun MyLiveTV() {
                         )
                         .onFocusChanged { refreshFocused = it.isFocused }
                         .focusable()
-                        .clickable { refreshPlaylist() }
+                        .clickable {
+                            isSearchTypingMode = false
+                            refreshPlaylist()
+                        }
                         .padding(horizontal = 7.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -3749,6 +3790,7 @@ fun MyLiveTV() {
                         .onFocusChanged { reorderFocused = it.isFocused }
                         .focusable()
                         .clickable {
+                            isSearchTypingMode = false
                             if (showPlaylistMenu) {
                                 showPlaylistMenu = false
                                 saveShowPlaylistMenu(context, false)
@@ -3772,73 +3814,200 @@ fun MyLiveTV() {
                     )
                 }
 
-                // 5. BUTANG SEARCH TERUS DENGAN RUANG TAIP
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(34.dp)
-                        .background(Color(0xCC0A1220), RoundedCornerShape(10.dp))
-                        .border(
-                            width = 1.dp,
-                            color = if (searchFocused || searchQuery.isNotBlank()) Accent else Color(0x44FFFFFF),
-                            shape = RoundedCornerShape(10.dp)
-                        )
-                        .padding(horizontal = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "🔍",
-                        fontSize = 10.sp,
-                        modifier = Modifier.padding(end = 3.dp)
-                    )
-
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = "Cari...",
-                                color = Color(0xFF8B9BB3),
-                                fontSize = 10.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                // 5. BUTANG SEARCH (MOD NAVIGASI -> TEKAN OK BARU MASUK MOD MENAIP + KEYBOARD)
+                if (!isSearchTypingMode) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .background(
+                                color = when {
+                                    searchBtnFocused -> FocusChannelBg
+                                    searchQuery.isNotBlank() -> SelectedChannelBg
+                                    else -> Color(0xCC0A1220)
+                                },
+                                shape = RoundedCornerShape(10.dp)
                             )
-                        }
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = {
-                                searchQuery = it
-                                if (showPlaylistMenu && it.isNotBlank()) {
+                            .border(
+                                width = if (searchBtnFocused) 1.5.dp else 1.dp,
+                                color = when {
+                                    searchBtnFocused -> FocusChannelBorder
+                                    searchQuery.isNotBlank() -> Accent
+                                    else -> Color(0x44FFFFFF)
+                                },
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .focusRequester(searchButtonFocusRequester)
+                            .onFocusChanged { searchBtnFocused = it.isFocused }
+                            .focusable()
+                            .clickable {
+                                if (showPlaylistMenu) {
                                     showPlaylistMenu = false
                                     saveShowPlaylistMenu(context, false)
                                 }
-                            },
-                            singleLine = true,
-                            textStyle = TextStyle(
-                                color = Color.White,
-                                fontSize = 11.sp
-                            ),
-                            cursorBrush = SolidColor(Accent),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .onFocusChanged {
-                                    searchFocused = it.isFocused
-                                    isSearchInputFocused = it.isFocused
-                                }
+                                isSearchTypingMode = true
+                            }
+                            .padding(horizontal = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "🔍",
+                            fontSize = 10.sp,
+                            modifier = Modifier.padding(end = 4.dp)
+                        )
+                        Text(
+                            text = searchQuery.ifEmpty { "Cari..." },
+                            color = if (searchQuery.isEmpty()) Color(0xFF8B9BB3) else Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = if (searchQuery.isEmpty()) FontWeight.Normal else FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
                     }
 
                     if (searchQuery.isNotBlank()) {
-                        Text(
-                            text = "✕",
-                            color = Color(0xFF91A4C0),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
+                        Box(
                             modifier = Modifier
-                                .clickable { searchQuery = "" }
-                                .padding(start = 3.dp)
+                                .size(34.dp)
+                                .background(
+                                    color = if (clearSearchFocused) Color(0x66FF8585) else Color(0x990A1220),
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (clearSearchFocused) FocusChannelBorder else Color(0x55FF8585),
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .onFocusChanged { clearSearchFocused = it.isFocused }
+                                .focusable()
+                                .clickable { searchQuery = "" },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "✕",
+                                color = if (clearSearchFocused) Color.White else DangerRed,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .background(Color(0xFF10243B), RoundedCornerShape(10.dp))
+                            .border(
+                                width = 1.5.dp,
+                                color = FocusChannelBorder,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "⌨",
+                            color = Accent,
+                            fontSize = 10.sp,
+                            modifier = Modifier.padding(end = 4.dp)
                         )
+
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = "Taip saluran...",
+                                    color = Color(0xFF8B9BB3),
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = {
+                                    searchQuery = it
+                                    if (showPlaylistMenu && it.isNotBlank()) {
+                                        showPlaylistMenu = false
+                                        saveShowPlaylistMenu(context, false)
+                                    }
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    imeAction = ImeAction.Search
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onSearch = { isSearchTypingMode = false },
+                                    onDone = { isSearchTypingMode = false }
+                                ),
+                                textStyle = TextStyle(
+                                    color = Color.White,
+                                    fontSize = 11.sp
+                                ),
+                                cursorBrush = SolidColor(Accent),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(searchInputFocusRequester)
+                                    .onFocusChanged { state ->
+                                        searchInputFocused = state.isFocused
+                                        if (state.isFocused) {
+                                            keyboardController?.show()
+                                        }
+                                    }
+                                    .clickable {
+                                        keyboardController?.show()
+                                    }
+                                    .onPreviewKeyEvent { keyEvent ->
+                                        if (keyEvent.type == KeyEventType.KeyDown) {
+                                            when (keyEvent.key) {
+                                                Key.DirectionCenter, Key.Enter -> {
+                                                    keyboardController?.show()
+                                                    false
+                                                }
+                                                Key.DirectionDown -> {
+                                                    isSearchTypingMode = false
+                                                    false
+                                                }
+                                                Key.Escape -> {
+                                                    isSearchTypingMode = false
+                                                    true
+                                                }
+                                                else -> false
+                                            }
+                                        } else {
+                                            false
+                                        }
+                                    }
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .background(
+                                    color = if (doneTypingFocused) Color(0xFF196E58) else Color(0xFF0E4D3E),
+                                    shape = RoundedCornerShape(6.dp)
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (doneTypingFocused) FocusChannelBorder else Color(0xFF65E6A5),
+                                    shape = RoundedCornerShape(6.dp)
+                                )
+                                .onFocusChanged { doneTypingFocused = it.isFocused }
+                                .focusable()
+                                .clickable { isSearchTypingMode = false }
+                                .padding(horizontal = 5.dp, vertical = 2.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "✓",
+                                color = Color(0xFF65E6A5),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
                     }
                 }
 
@@ -3862,6 +4031,7 @@ fun MyLiveTV() {
                         .onFocusChanged { settingFocused = it.isFocused }
                         .focusable()
                         .clickable {
+                            isSearchTypingMode = false
                             val nextMenu = !showPlaylistMenu
                             showPlaylistMenu = nextMenu
                             saveShowPlaylistMenu(context, nextMenu)
@@ -3892,7 +4062,10 @@ fun MyLiveTV() {
                             )
                             .onFocusChanged { closeDrawerFocused = it.isFocused }
                             .focusable()
-                            .clickable { showDrawer = false },
+                            .clickable {
+                                isSearchTypingMode = false
+                                showDrawer = false
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -4913,7 +5086,7 @@ fun MyLiveTV() {
                 .fillMaxSize()
                 .background(DarkBg)
                 .onPreviewKeyEvent { event ->
-                    if (event.type == KeyEventType.KeyDown && !hasModalOpen && !isSearchInputFocused) {
+                    if (event.type == KeyEventType.KeyDown && !hasModalOpen && !isSearchTypingMode) {
                         val digit = extractDigitFromComposeKey(event.key)
                         if (digit != null) {
                             handleRemoteDigitPress(digit)
@@ -4937,9 +5110,10 @@ fun MyLiveTV() {
                 }
             }
 
-            // Kawalan butang Back: tutup modal/menu dahulu, kemudian paparkan pengesahan keluar
+            // Kawalan butang Back: tutup mod menaip/modal/menu dahulu, kemudian paparkan pengesahan keluar
             BackHandler(enabled = true) {
                 when {
+                    isSearchTypingMode -> isSearchTypingMode = false
                     showExitDialog -> showExitDialog = false
                     isReorderMode -> isReorderMode = false
                     channelToAddTo != null -> channelToAddTo = null
