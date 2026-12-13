@@ -1,3 +1,4 @@
+
 package com.mylivetv.malaysia
 
 import android.content.Intent
@@ -90,7 +91,8 @@ data class Channel(
     val url: String = "",
     val pageUrl: String = "",
     val userAgent: String = "",
-    val referrer: String = ""
+    val referrer: String = "",
+    val drmType: String = ""
 )
 
 data class PlaylistSource(
@@ -217,6 +219,7 @@ private fun detectChannelCategory(
     }
 }
 
+// PARSER M3U + PENGESANAN DRM
 private fun parseM3U(content: String): List<Channel> {
     val result = mutableListOf<Channel>()
 
@@ -224,11 +227,37 @@ private fun parseM3U(content: String): List<Channel> {
     var groupTitle = ""
     var userAgent = ""
     var referrer = ""
+    var drmType = ""
 
     content.lineSequence().forEach { raw ->
         val line = raw.trim()
 
         when {
+            line.startsWith("#KODIPROP:", true) -> {
+                val property = line.substringAfter(":").trim()
+                val key = property.substringBefore("=")
+                    .trim()
+                    .lowercase()
+                val value = property.substringAfter("=", "")
+                    .trim()
+                    .trim('"', '\'')
+
+                when {
+                    key.endsWith("license_type") -> {
+                        drmType = value.ifBlank {
+                            "DRM (lesen diperlukan)"
+                        }
+                    }
+
+                    key.endsWith("license_key") -> {
+                        // Nilai lesen tidak disimpan.
+                        if (drmType.isBlank()) {
+                            drmType = "DRM (lesen diperlukan)"
+                        }
+                    }
+                }
+            }
+
             line.startsWith("#EXTVLCOPT:", true) -> {
                 val option = line.substringAfter(":")
                 val key = option.substringBefore("=")
@@ -266,7 +295,8 @@ private fun parseM3U(content: String): List<Channel> {
                         ),
                         url = line,
                         userAgent = userAgent,
-                        referrer = referrer
+                        referrer = referrer,
+                        drmType = drmType
                     )
                 )
 
@@ -274,6 +304,7 @@ private fun parseM3U(content: String): List<Channel> {
                 groupTitle = ""
                 userAgent = ""
                 referrer = ""
+                drmType = ""
             }
         }
     }
@@ -324,7 +355,12 @@ private fun mergeChannels(playlist: List<Channel>): List<Channel> {
         }
 
         if (isWebOnly) {
-            default.copy(url = "", userAgent = "", referrer = "")
+            default.copy(
+                url = "",
+                userAgent = "",
+                referrer = "",
+                drmType = ""
+            )
         } else {
             val match = playlist.firstOrNull {
                 cleanChannelName(it.name).equals(
@@ -338,7 +374,8 @@ private fun mergeChannels(playlist: List<Channel>): List<Channel> {
                         match.category else default.category,
                     url = match.url,
                     userAgent = match.userAgent,
-                    referrer = match.referrer
+                    referrer = match.referrer,
+                    drmType = match.drmType
                 )
             } else default
         }
@@ -381,7 +418,6 @@ private fun createChannelMediaSource(
         .apply {
             val streamUrl = channel.url.substringBefore("?")
 
-            // Sokongan HLS dan MPEG-DASH
             when {
                 streamUrl.endsWith(".m3u8", true) ->
                     setMimeType(MimeTypes.APPLICATION_M3U8)
@@ -419,6 +455,7 @@ private fun createChannelMediaSource(
 
     return mediaSourceFactory.createMediaSource(mediaItem)
 }
+
 private fun formatPlaybackError(error: PlaybackException): String {
     var cause: Throwable? = error
 
@@ -1023,12 +1060,33 @@ fun MyLiveTV() {
         }
     }
 
+    // MAIN PLAY CHANNEL + DRM DETECTION
     fun playChannel(channel: Channel) {
         errorMessage = ""
         detectedStreamUrl = ""
         subtitleUrl = ""
         newSubtitleUrl = ""
         subtitleMessage = ""
+
+        // Semak DRM sebelum memainkan saluran.
+        if (channel.drmType.isNotBlank() &&
+            channel.url.isNotBlank()
+        ) {
+            closeWebPlayer()
+            exoPlayer.pause()
+            exoPlayer.clearMediaItems()
+
+            currentChannel = channel
+            webPageUrl = ""
+            fullscreen = false
+
+            errorMessage =
+                "${channel.name}: DRM dikesan (${channel.drmType}). " +
+                "Pemain memerlukan konfigurasi DRM dan lesen yang sah " +
+                "daripada penyedia kandungan."
+
+            return
+        }
 
         val useWebView = webOnlyChannels.any {
             it.equals(channel.name, ignoreCase = true)
@@ -1154,7 +1212,7 @@ fun MyLiveTV() {
     }
 
     MaterialTheme {
-                // DIALOG SUBTITLE / CAPTIONS
+        // DIALOG SUBTITLE / CAPTIONS
         if (showSubtitleDialog) {
             AlertDialog(
                 onDismissRequest = {
