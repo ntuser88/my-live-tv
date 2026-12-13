@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -41,6 +40,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,6 +58,8 @@ import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
@@ -85,6 +87,13 @@ data class Channel(
     val pageUrl: String = "",
     val userAgent: String = "",
     val referrer: String = ""
+)
+
+data class PlaylistSource(
+    val id: String,
+    val name: String,
+    val url: String,
+    val isMain: Boolean = false
 )
 
 private val defaultChannels = listOf(
@@ -122,53 +131,34 @@ private val webOnlyChannels = setOf(
     "TV AlHijrah", "TVS", "Awesome TV"
 )
 
-// ADBLOCKER
 private val adDomains = setOf(
-    "doubleclick.net",
-    "googlesyndication.com",
-    "googleadservices.com",
-    "adservice.google.com",
-    "googleads.g.doubleclick.net",
-    "adform.net",
-    "taboola.com",
-    "outbrain.com",
-    "criteo.com",
-    "pubmatic.com",
-    "openx.net",
-    "adnxs.com",
-    "adsrvr.org",
-    "smartadserver.com",
-    "yieldmo.com",
-    "media.net",
-    "popads.net",
-    "propellerads.com",
-    "exoclick.com",
-    "trafficjunky.net",
-    "popcash.net",
-    "adsterra.com",
-    "juicyads.com"
+    "doubleclick.net", "googlesyndication.com",
+    "googleadservices.com", "adservice.google.com",
+    "googleads.g.doubleclick.net", "adform.net",
+    "taboola.com", "outbrain.com", "criteo.com",
+    "pubmatic.com", "openx.net", "adnxs.com",
+    "adsrvr.org", "smartadserver.com", "yieldmo.com",
+    "media.net", "popads.net", "propellerads.com",
+    "exoclick.com", "trafficjunky.net", "popcash.net",
+    "adsterra.com", "juicyads.com"
 )
 
 private fun isAdUrl(url: String): Boolean {
     return try {
         val host = Uri.parse(url).host?.lowercase() ?: return false
-        adDomains.any { domain ->
-            host == domain || host.endsWith(".$domain")
-        }
+        adDomains.any { host == it || host.endsWith(".$it") }
     } catch (_: Exception) {
         false
     }
 }
 
-private fun blockedAdResponse(): WebResourceResponse {
-    return WebResourceResponse(
-        "text/plain",
-        "UTF-8",
-        ByteArrayInputStream(ByteArray(0))
-    )
-}
+private fun blockedAdResponse() = WebResourceResponse(
+    "text/plain",
+    "UTF-8",
+    ByteArrayInputStream(ByteArray(0))
+)
 
-private fun cleanChannelName(name: String): String =
+private fun cleanChannelName(name: String) =
     name.substringBefore(" [").trim()
 
 private fun parseM3U(content: String): List<Channel> {
@@ -220,10 +210,10 @@ private fun parseM3U(content: String): List<Channel> {
     return result
 }
 
-private suspend fun loadPlaylist(): List<Channel> {
+private suspend fun loadPlaylist(url: String): List<Channel> {
     return withContext(Dispatchers.IO) {
         val connection =
-            URL(PLAYLIST_URL).openConnection() as HttpURLConnection
+            URL(url).openConnection() as HttpURLConnection
 
         try {
             connection.connectTimeout = 15000
@@ -245,7 +235,11 @@ private suspend fun loadPlaylist(): List<Channel> {
                 throw Exception("Fail M3U tidak sah.")
             }
 
-            parseM3U(content)
+            val channels = parseM3U(content)
+            if (channels.isEmpty()) {
+                throw Exception("Tiada saluran dijumpai dalam playlist.")
+            }
+            channels
         } finally {
             connection.disconnect()
         }
@@ -273,9 +267,7 @@ private fun mergeChannels(playlist: List<Channel>): List<Channel> {
                     userAgent = match.userAgent,
                     referrer = match.referrer
                 )
-            } else {
-                default
-            }
+            } else default
         }
     }
 }
@@ -294,12 +286,9 @@ private fun createChannelMediaSource(
         headers["Referer"] = channel.referrer
 
         try {
-            val referrerUri = Uri.parse(channel.referrer)
-            val scheme = referrerUri.scheme
-            val host = referrerUri.host
-
-            if (!scheme.isNullOrBlank() && !host.isNullOrBlank()) {
-                headers["Origin"] = "$scheme://$host"
+            val uri = Uri.parse(channel.referrer)
+            if (!uri.scheme.isNullOrBlank() && !uri.host.isNullOrBlank()) {
+                headers["Origin"] = "${uri.scheme}://${uri.host}"
             }
         } catch (_: Exception) {
         }
@@ -318,9 +307,7 @@ private fun createChannelMediaSource(
         .apply {
             if (channel.url.substringBefore("?")
                     .endsWith(".m3u8", true)
-            ) {
-                setMimeType(MimeTypes.APPLICATION_M3U8)
-            }
+            ) setMimeType(MimeTypes.APPLICATION_M3U8)
         }
         .build()
 
@@ -331,73 +318,65 @@ private fun formatPlaybackError(error: PlaybackException): String {
     var cause: Throwable? = error
 
     while (cause != null) {
-        val currentCause = cause
+        val current = cause
 
-        when (currentCause) {
+        when (current) {
             is HttpDataSource.InvalidResponseCodeException -> {
-                return when (currentCause.responseCode) {
+                return when (current.responseCode) {
                     401 -> "HTTP 401: Pelayan memerlukan pengesahan."
                     403 -> "HTTP 403: Akses ditolak oleh pelayan."
                     404 -> "HTTP 404: Pautan siaran tidak dijumpai."
                     408 -> "HTTP 408: Sambungan terlalu lama."
                     429 -> "HTTP 429: Terlalu banyak permintaan."
                     in 500..599 ->
-                        "HTTP ${currentCause.responseCode}: Masalah pelayan."
-                    else ->
-                        "HTTP ${currentCause.responseCode}: Permintaan gagal."
+                        "HTTP ${current.responseCode}: Masalah pelayan."
+                    else -> "HTTP ${current.responseCode}: Permintaan gagal."
                 }
             }
-
             is SocketTimeoutException ->
                 return "TIMEOUT: Pelayan tidak memberi respons."
-
             is ParserException ->
                 return "FORMAT: Format video tidak dapat dibaca."
         }
-
-        cause = currentCause.cause
+        cause = current.cause
     }
 
     return "Ralat ${error.errorCodeName}: " +
         (error.message ?: "Tidak diketahui")
 }
 
-private fun channelInitial(name: String): String {
-    return when (name) {
-        "TV Okey" -> "OKEY"
-        "Berita RTM" -> "BERITA"
-        "Sukan RTM" -> "SUKAN"
-        "Bernama TV" -> "BERNAMA"
-        "Awesome TV" -> "AWESOME"
-        "TV AlHijrah" -> "ALHIJRAH"
-        "TVS" -> "TVS"
-        "Suke TV" -> "SUKE"
-        else -> name.uppercase()
-    }
+private fun channelInitial(name: String): String = when (name) {
+    "TV Okey" -> "OKEY"
+    "Berita RTM" -> "BERITA"
+    "Sukan RTM" -> "SUKAN"
+    "Bernama TV" -> "BERNAMA"
+    "Awesome TV" -> "AWESOME"
+    "TV AlHijrah" -> "ALHIJRAH"
+    "TVS" -> "TVS"
+    "Suke TV" -> "SUKE"
+    else -> name.uppercase()
 }
 
-private fun channelColor(name: String): Color {
-    return when (name) {
-        "TV1" -> Color(0xFF1565C0)
-        "TV2" -> Color(0xFF7B1FA2)
-        "TV Okey" -> Color(0xFF00897B)
-        "Berita RTM" -> Color(0xFFB71C1C)
-        "Sukan RTM" -> Color(0xFF2E7D32)
-        "TV6" -> Color(0xFFEF6C00)
-        "TV3" -> Color(0xFF3949AB)
-        "8TV" -> Color(0xFFAD1457)
-        "TV9" -> Color(0xFF00838F)
-        "Bernama TV" -> Color(0xFF455A64)
-        "Awesome TV" -> Color(0xFF6A1B9A)
-        "TV AlHijrah" -> Color(0xFF00897B)
-        "TVS" -> Color(0xFF1565C0)
-        "Suke TV" -> Color(0xFFE65100)
-        else -> Color(0xFF263750)
-    }
+private fun channelColor(name: String): Color = when (name) {
+    "TV1" -> Color(0xFF1565C0)
+    "TV2" -> Color(0xFF7B1FA2)
+    "TV Okey" -> Color(0xFF00897B)
+    "Berita RTM" -> Color(0xFFB71C1C)
+    "Sukan RTM" -> Color(0xFF2E7D32)
+    "TV6" -> Color(0xFFEF6C00)
+    "TV3" -> Color(0xFF3949AB)
+    "8TV" -> Color(0xFFAD1457)
+    "TV9" -> Color(0xFF00838F)
+    "Bernama TV" -> Color(0xFF455A64)
+    "Awesome TV" -> Color(0xFF6A1B9A)
+    "TV AlHijrah" -> Color(0xFF00897B)
+    "TVS" -> Color(0xFF1565C0)
+    "Suke TV" -> Color(0xFFE65100)
+    else -> Color(0xFF263750)
 }
 
 private fun channelLogoUrl(name: String): String {
-    val fileIds = mapOf(
+    val ids = mapOf(
         "8TV" to "12y4GnOPogrRCJjtcaZssNQv6FViGh6aN",
         "Awesome TV" to "1nRRO6iTdj9CVe7Be1PJbAlJbNd23J0gf",
         "Berita RTM" to "1xP4zHQAJQCrX4Vfwovh60LPYky93jGnA",
@@ -414,17 +393,70 @@ private fun channelLogoUrl(name: String): String {
         "TV6" to "1yDp-8Y6y3prvjM4ExsTqgJeUYhOwNTqD"
     )
 
-    val fileId = fileIds[name] ?: return ""
-    return "https://drive.google.com/uc?export=download&id=$fileId"
+    val id = ids[name] ?: return ""
+    return "https://drive.google.com/uc?export=download&id=$id"
 }
 
-// MAIN ACTIVITY DENGAN SOKONGAN WEB FULLSCREEN
-class MainActivity : ComponentActivity() {
+// SIMPAN PLAYLIST DALAM TELEFON
+private fun readSavedPlaylists(
+    context: android.content.Context
+): List<PlaylistSource> {
+    val prefs = context.getSharedPreferences(
+        "my_live_tv_playlists", android.content.Context.MODE_PRIVATE
+    )
 
+    val result = mutableListOf(
+        PlaylistSource(
+            id = "main",
+            name = "Playlist Utama",
+            url = PLAYLIST_URL,
+            isMain = true
+        )
+    )
+
+    try {
+        val array = JSONArray(prefs.getString("items", "[]"))
+        for (i in 0 until array.length()) {
+            val item = array.getJSONObject(i)
+            result.add(
+                PlaylistSource(
+                    id = item.getString("id"),
+                    name = item.getString("name"),
+                    url = item.getString("url")
+                )
+            )
+        }
+    } catch (_: Exception) {
+    }
+
+    return result
+}
+
+private fun savePlaylists(
+    context: android.content.Context,
+    playlists: List<PlaylistSource>
+) {
+    val array = JSONArray()
+
+    playlists.filterNot { it.isMain }.forEach {
+        array.put(
+            JSONObject().apply {
+                put("id", it.id)
+                put("name", it.name)
+                put("url", it.url)
+            }
+        )
+    }
+
+    context.getSharedPreferences(
+        "my_live_tv_playlists", android.content.Context.MODE_PRIVATE
+    ).edit().putString("items", array.toString()).apply()
+}
+
+class MainActivity : ComponentActivity() {
     private var customView: View? = null
     private var customViewCallback:
         WebChromeClient.CustomViewCallback? = null
-
     private var originalSystemUiVisibility = 0
     private var originalRequestedOrientation =
         ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -442,17 +474,13 @@ class MainActivity : ComponentActivity() {
 
         customView = view
         customViewCallback = callback
-
-        originalSystemUiVisibility =
-            window.decorView.systemUiVisibility
-
+        originalSystemUiVisibility = window.decorView.systemUiVisibility
         originalRequestedOrientation = requestedOrientation
 
-        val decorView = window.decorView as ViewGroup
-
+        val decor = window.decorView as ViewGroup
         (view.parent as? ViewGroup)?.removeView(view)
 
-        decorView.addView(
+        decor.addView(
             view,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -461,18 +489,14 @@ class MainActivity : ComponentActivity() {
         )
 
         window.decorView.systemUiVisibility =
-            (
-                View.SYSTEM_UI_FLAG_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-            )
+            View.SYSTEM_UI_FLAG_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+            View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
 
-        requestedOrientation =
-            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         onWebFullscreenChanged?.invoke(true)
     }
 
@@ -487,30 +511,20 @@ class MainActivity : ComponentActivity() {
     private fun hideWebCustomViewInternal(notifyPage: Boolean) {
         val view = customView ?: return
         val callback = customViewCallback
-
         customView = null
         customViewCallback = null
 
         (view.parent as? ViewGroup)?.removeView(view)
-
-        window.decorView.systemUiVisibility =
-            originalSystemUiVisibility
-
-        requestedOrientation =
-            originalRequestedOrientation
-
+        window.decorView.systemUiVisibility = originalSystemUiVisibility
+        requestedOrientation = originalRequestedOrientation
         onWebFullscreenChanged?.invoke(false)
 
-        if (notifyPage) {
-            callback?.onCustomViewHidden()
-        }
+        if (notifyPage) callback?.onCustomViewHidden()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent {
-            MyLiveTV()
-        }
+        setContent { MyLiveTV() }
     }
 
     override fun onDestroy() {
@@ -519,13 +533,12 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-// LOGO GOOGLE DRIVE
 @Composable
 private fun ChannelLogo(
     channel: Channel,
     size: androidx.compose.ui.unit.Dp = 52.dp
 ) {
-    var logoBitmap by remember(channel.name) {
+    var bitmap by remember(channel.name) {
         mutableStateOf<Bitmap?>(null)
     }
 
@@ -534,43 +547,27 @@ private fun ChannelLogo(
     }
 
     LaunchedEffect(logoUrl) {
-        logoBitmap = null
-
+        bitmap = null
         if (logoUrl.isNotBlank()) {
-            logoBitmap = withContext(Dispatchers.IO) {
+            bitmap = withContext(Dispatchers.IO) {
                 var connection: HttpURLConnection? = null
-
                 try {
                     connection =
                         URL(logoUrl).openConnection() as HttpURLConnection
-
                     connection.instanceFollowRedirects = true
                     connection.connectTimeout = 15000
                     connection.readTimeout = 20000
-                    connection.requestMethod = "GET"
-
                     connection.setRequestProperty(
                         "User-Agent", DEFAULT_USER_AGENT
                     )
-                    connection.setRequestProperty(
-                        "Accept",
-                        "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
-                    )
-
-                    val responseCode = connection.responseCode
-                    val contentType =
-                        connection.contentType?.lowercase() ?: ""
-
-                    if (
-                        responseCode in 200..299 &&
-                        contentType.startsWith("image/")
+                    val type = connection.contentType?.lowercase() ?: ""
+                    if (connection.responseCode in 200..299 &&
+                        type.startsWith("image/")
                     ) {
-                        connection.inputStream.use { stream ->
-                            BitmapFactory.decodeStream(stream)
+                        connection.inputStream.use {
+                            BitmapFactory.decodeStream(it)
                         }
-                    } else {
-                        null
-                    }
+                    } else null
                 } catch (_: Exception) {
                     null
                 } finally {
@@ -581,17 +578,15 @@ private fun ChannelLogo(
     }
 
     Box(
-        modifier = Modifier
+        Modifier
             .size(size)
             .background(Color(0xFF202D43), RoundedCornerShape(14.dp))
             .border(1.dp, Color(0xFF344862), RoundedCornerShape(14.dp)),
         contentAlignment = Alignment.Center
     ) {
-        val bitmap = logoBitmap
-
         if (bitmap != null) {
             Image(
-                bitmap = bitmap.asImageBitmap(),
+                bitmap = bitmap!!.asImageBitmap(),
                 contentDescription = channel.name,
                 modifier = Modifier.fillMaxSize().padding(5.dp),
                 contentScale = ContentScale.Fit
@@ -608,26 +603,21 @@ private fun ChannelLogo(
     }
 }
 
-// WEBVIEW DENGAN ADBLOCK DAN FULLSCREEN HTML5
 @Composable
 private fun WebChannelView(
     url: String,
     modifier: Modifier = Modifier,
     onWebViewCreated: (WebView) -> Unit,
     onStreamUrlDetected: (String) -> Unit,
-    onShowCustomView: (
-        View,
-        WebChromeClient.CustomViewCallback
-    ) -> Unit,
+    onShowCustomView: (View, WebChromeClient.CustomViewCallback) -> Unit,
     onHideCustomView: () -> Unit
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
 
     AndroidView(
         modifier = modifier,
         factory = { viewContext ->
             WebView(viewContext).apply {
-
                 onWebViewCreated(this)
 
                 settings.apply {
@@ -645,24 +635,18 @@ private fun WebChannelView(
                     displayZoomControls = false
                 }
 
-                val webViewInstance = this
-
                 CookieManager.getInstance().setAcceptCookie(true)
-                CookieManager.getInstance().setAcceptThirdPartyCookies(
-                    webViewInstance, true
-                )
+                CookieManager.getInstance()
+                    .setAcceptThirdPartyCookies(this, true)
 
                 webChromeClient = object : WebChromeClient() {
-
                     override fun onShowCustomView(
                         view: View?,
                         callback: CustomViewCallback?
                     ) {
                         if (view != null && callback != null) {
                             onShowCustomView(view, callback)
-                        } else {
-                            callback?.onCustomViewHidden()
-                        }
+                        } else callback?.onCustomViewHidden()
                     }
 
                     override fun onHideCustomView() {
@@ -671,30 +655,19 @@ private fun WebChannelView(
                 }
 
                 webViewClient = object : WebViewClient() {
-
                     override fun shouldInterceptRequest(
                         view: WebView?,
                         request: WebResourceRequest?
                     ): WebResourceResponse? {
-
                         val target = request?.url?.toString() ?: ""
+                        if (isAdUrl(target)) return blockedAdResponse()
 
-                        if (isAdUrl(target)) {
-                            return blockedAdResponse()
-                        }
-
-                        val path = Uri.parse(target)
-                            .path?.lowercase() ?: ""
-
-                        if (
-                            path.endsWith(".m3u8") ||
-                            path.endsWith(".mpd")
-                        ) {
+                        val path = Uri.parse(target).path?.lowercase() ?: ""
+                        if (path.endsWith(".m3u8") || path.endsWith(".mpd")) {
                             Handler(Looper.getMainLooper()).post {
                                 onStreamUrlDetected(target)
                             }
                         }
-
                         return super.shouldInterceptRequest(view, request)
                     }
 
@@ -702,26 +675,17 @@ private fun WebChannelView(
                         view: WebView?,
                         request: WebResourceRequest?
                     ): Boolean {
-
                         val target =
                             request?.url?.toString() ?: return false
 
-                        if (isAdUrl(target)) {
-                            return true
-                        }
+                        if (isAdUrl(target)) return true
 
-                        return if (
-                            target.startsWith("http://") ||
+                        return if (target.startsWith("http://") ||
                             target.startsWith("https://")
-                        ) {
-                            false
-                        } else {
+                        ) false else {
                             try {
                                 context.startActivity(
-                                    Intent(
-                                        Intent.ACTION_VIEW,
-                                        Uri.parse(target)
-                                    )
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(target))
                                 )
                             } catch (_: Exception) {
                             }
@@ -736,7 +700,6 @@ private fun WebChannelView(
         },
         update = { view ->
             onWebViewCreated(view)
-
             if (view.tag != url) {
                 view.tag = url
                 view.loadUrl(url)
@@ -747,28 +710,27 @@ private fun WebChannelView(
 
 @Composable
 fun MyLiveTV() {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val mainActivity = context as? MainActivity
 
-    val exoPlayer = remember {
-        ExoPlayer.Builder(context).build()
-    }
+    val exoPlayer = remember { ExoPlayer.Builder(context).build() }
 
     DisposableEffect(exoPlayer) {
-        onDispose {
-            exoPlayer.release()
-        }
+        onDispose { exoPlayer.release() }
     }
 
+    var playlists by remember {
+        mutableStateOf(readSavedPlaylists(context))
+    }
+    var activePlaylist by remember {
+        mutableStateOf(playlists.first())
+    }
     var channels by remember {
         mutableStateOf(defaultChannels)
     }
 
-    var currentChannel by remember {
-        mutableStateOf<Channel?>(null)
-    }
-
+    var currentChannel by remember { mutableStateOf<Channel?>(null) }
     var loading by remember { mutableStateOf(false) }
     var loaded by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
@@ -776,52 +738,38 @@ fun MyLiveTV() {
     var webFullscreen by remember { mutableStateOf(false) }
     var webPageUrl by remember { mutableStateOf("") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var detectedStreamUrl by remember { mutableStateOf("") }
 
-    var detectedStreamUrl by remember {
-        mutableStateOf("")
-    }
+    var showPlaylistMenu by remember { mutableStateOf(false) }
+    var showAddDialog by remember { mutableStateOf(false) }
+    var newPlaylistName by remember { mutableStateOf("") }
+    var newPlaylistUrl by remember { mutableStateOf("") }
+    var playlistMessage by remember { mutableStateOf("") }
 
     DisposableEffect(mainActivity) {
-        mainActivity?.onWebFullscreenChanged = { showing ->
-            webFullscreen = showing
-        }
-
-        onDispose {
-            mainActivity?.onWebFullscreenChanged = null
-        }
+        mainActivity?.onWebFullscreenChanged = { webFullscreen = it }
+        onDispose { mainActivity?.onWebFullscreenChanged = null }
     }
 
     DisposableEffect(exoPlayer) {
-        val playerListener = object : Player.Listener {
-
+        val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 errorMessage =
-                    "${currentChannel?.name ?: "Siaran"}: " +
-                    formatPlaybackError(error)
+                    "${currentChannel?.name ?: "Siaran"}: ${formatPlaybackError(error)}"
             }
 
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (
-                    playbackState == Player.STATE_BUFFERING ||
-                    playbackState == Player.STATE_READY
-                ) {
-                    errorMessage = ""
-                }
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_BUFFERING ||
+                    state == Player.STATE_READY
+                ) errorMessage = ""
             }
         }
-
-        exoPlayer.addListener(playerListener)
-
-        onDispose {
-            exoPlayer.removeListener(playerListener)
-        }
+        exoPlayer.addListener(listener)
+        onDispose { exoPlayer.removeListener(listener) }
     }
 
     fun closeWebPlayer() {
-        if (webFullscreen) {
-            mainActivity?.hideWebCustomView()
-        }
-
+        if (webFullscreen) mainActivity?.hideWebCustomView()
         webViewRef?.stopLoading()
         webViewRef?.destroy()
         webViewRef = null
@@ -844,29 +792,81 @@ fun MyLiveTV() {
         scope.launch {
             loading = true
             errorMessage = ""
+            playlistMessage = ""
 
             try {
-                val playlist = loadPlaylist()
-                channels = mergeChannels(playlist)
-                loaded = true
+                val loadedChannels = loadPlaylist(activePlaylist.url)
+                channels = if (activePlaylist.isMain) {
+                    mergeChannels(loadedChannels)
+                } else {
+                    loadedChannels
+                }
 
+                loaded = true
                 closePlayer()
                 exoPlayer.stop()
 
-                val available = channels.count {
-                    it.url.isNotBlank()
-                }
-
-                if (available == 0) {
-                    errorMessage =
-                        "Playlist dimuatkan. Pautan M3U belum tersedia."
-                }
+                playlistMessage =
+                    "${channels.size} saluran berjaya dimuatkan."
             } catch (e: Exception) {
-                errorMessage =
-                    "Gagal memuat playlist: ${e.message}"
+                errorMessage = "Gagal memuat playlist: ${e.message}"
             } finally {
                 loading = false
             }
+        }
+    }
+
+    fun selectPlaylist(source: PlaylistSource) {
+        if (loading) return
+        activePlaylist = source
+        showPlaylistMenu = false
+        loaded = false
+        refreshPlaylist()
+    }
+
+    fun addPlaylist() {
+        val name = newPlaylistName.trim()
+        val url = newPlaylistUrl.trim()
+
+        if (name.isBlank() || url.isBlank()) {
+            playlistMessage = "Sila isi nama dan URL playlist."
+            return
+        }
+
+        if (!url.startsWith("http://") &&
+            !url.startsWith("https://")
+        ) {
+            playlistMessage = "URL mesti bermula dengan http:// atau https://"
+            return
+        }
+
+        if (playlists.any { it.url.equals(url, true) }) {
+            playlistMessage = "Playlist ini sudah ditambah."
+            return
+        }
+
+        val item = PlaylistSource(
+            id = System.currentTimeMillis().toString(),
+            name = name,
+            url = url
+        )
+
+        playlists = playlists + item
+        savePlaylists(context, playlists)
+        newPlaylistName = ""
+        newPlaylistUrl = ""
+        showAddDialog = false
+        playlistMessage = "Playlist berjaya disimpan. Pilih playlist untuk memuatkannya."
+    }
+
+    fun deletePlaylist(source: PlaylistSource) {
+        if (source.isMain) return
+
+        playlists = playlists.filterNot { it.id == source.id }
+        savePlaylists(context, playlists)
+
+        if (activePlaylist.id == source.id) {
+            selectPlaylist(playlists.first())
         }
     }
 
@@ -875,30 +875,21 @@ fun MyLiveTV() {
     }
 
     BackHandler(
-        enabled = webFullscreen || fullscreen || currentChannel != null
+        enabled = showAddDialog || showPlaylistMenu ||
+            webFullscreen || fullscreen || currentChannel != null
     ) {
         when {
-            webFullscreen -> {
-                mainActivity?.hideWebCustomView()
-            }
-
-            fullscreen -> {
-                fullscreen = false
-            }
-
+            showAddDialog -> showAddDialog = false
+            showPlaylistMenu -> showPlaylistMenu = false
+            webFullscreen -> mainActivity?.hideWebCustomView()
+            fullscreen -> fullscreen = false
             webPageUrl.isNotBlank() -> {
                 val browser = webViewRef
-
                 if (browser != null && browser.canGoBack()) {
                     browser.goBack()
-                } else {
-                    closePlayer()
-                }
+                } else closePlayer()
             }
-
-            else -> {
-                closePlayer()
-            }
+            else -> closePlayer()
         }
     }
 
@@ -914,16 +905,11 @@ fun MyLiveTV() {
             closeWebPlayer()
             exoPlayer.pause()
             exoPlayer.clearMediaItems()
-
             currentChannel = channel
             webPageUrl = channel.pageUrl
             fullscreen = false
-
         } else if (channel.url.isNotBlank()) {
-
-            if (channel.url.substringBefore("?")
-                    .endsWith(".mpd", true)
-            ) {
+            if (channel.url.substringBefore("?").endsWith(".mpd", true)) {
                 errorMessage = "Format DASH belum diaktifkan."
                 return
             }
@@ -932,55 +918,81 @@ fun MyLiveTV() {
                 closeWebPlayer()
                 exoPlayer.pause()
                 exoPlayer.clearMediaItems()
-
-                val mediaSource = createChannelMediaSource(
-                    context, channel
-                )
-
-                exoPlayer.setMediaSource(mediaSource)
+                val source = createChannelMediaSource(context, channel)
+                exoPlayer.setMediaSource(source)
                 exoPlayer.prepare()
                 exoPlayer.play()
-
                 currentChannel = channel
                 fullscreen = false
-
             } catch (e: Exception) {
                 errorMessage = "Ralat pemain: ${e.message}"
             }
-
         } else if (channel.pageUrl.isNotBlank()) {
             closeWebPlayer()
             exoPlayer.pause()
             exoPlayer.clearMediaItems()
-
             currentChannel = channel
             webPageUrl = channel.pageUrl
             fullscreen = false
-
         } else {
-            errorMessage =
-                "${channel.name}: Sumber siaran belum tersedia."
+            errorMessage = "${channel.name}: Sumber siaran belum tersedia."
         }
     }
 
     MaterialTheme {
-        if (fullscreen && currentChannel != null) {
+        if (showAddDialog) {
+            AlertDialog(
+                onDismissRequest = { showAddDialog = false },
+                title = { Text("Tambah Playlist M3U") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = newPlaylistName,
+                            onValueChange = { newPlaylistName = it },
+                            label = { Text("Nama playlist") },
+                            singleLine = true
+                        )
+                        OutlinedTextField(
+                            value = newPlaylistUrl,
+                            onValueChange = { newPlaylistUrl = it },
+                            label = { Text("URL M3U") },
+                            placeholder = {
+                                Text("https://contoh.com/playlist.m3u")
+                            },
+                            minLines = 2
+                        )
+                        if (playlistMessage.isNotBlank()) {
+                            Text(
+                                playlistMessage,
+                                color = Color(0xFFFF8585),
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { addPlaylist() }) {
+                        Text("SIMPAN")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showAddDialog = false }) {
+                        Text("BATAL")
+                    }
+                }
+            )
+        }
 
+        if (fullscreen && currentChannel != null) {
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
+                Modifier.fillMaxSize().background(Color.Black)
             ) {
                 if (webPageUrl.isNotBlank()) {
                     WebChannelView(
                         url = webPageUrl,
                         modifier = Modifier.fillMaxSize(),
-                        onWebViewCreated = {
-                            webViewRef = it
-                        },
-                        onStreamUrlDetected = {
-                            detectedStreamUrl = it
-                        },
+                        onWebViewCreated = { webViewRef = it },
+                        onStreamUrlDetected = { detectedStreamUrl = it },
                         onShowCustomView = { view, callback ->
                             mainActivity?.showWebCustomView(view, callback)
                         },
@@ -997,31 +1009,17 @@ fun MyLiveTV() {
                                 useController = true
                             }
                         },
-                        update = {
-                            it.player = exoPlayer
-                        }
+                        update = { it.player = exoPlayer }
                     )
                 }
 
                 IconButton(
-                    onClick = {
-                        fullscreen = false
-                    },
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(12.dp)
+                    onClick = { fullscreen = false },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(12.dp)
                         .size(38.dp)
-                        .background(
-                            Color(0x99000000),
-                            RoundedCornerShape(50)
-                        )
+                        .background(Color(0x99000000), RoundedCornerShape(50))
                 ) {
-                    Text(
-                        "✕",
-                        color = Color.White,
-                        fontSize = 21.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Text("✕", color = Color.White, fontSize = 21.sp)
                 }
 
                 Text(
@@ -1029,31 +1027,19 @@ fun MyLiveTV() {
                     color = Color.White,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
+                    modifier = Modifier.align(Alignment.BottomStart)
                         .padding(20.dp)
-                        .background(
-                            Color(0x99000000),
-                            RoundedCornerShape(8.dp)
-                        )
+                        .background(Color(0x99000000), RoundedCornerShape(8.dp))
                         .padding(10.dp)
                 )
             }
-
         } else {
-
             Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(DarkBg)
+                Modifier.fillMaxSize().background(DarkBg)
             ) {
-
                 Column(
-                    modifier = Modifier
-                        .width(190.dp)
-                        .fillMaxHeight()
-                        .background(Color(0xFF0D1729))
-                        .padding(12.dp)
+                    Modifier.width(210.dp).fillMaxHeight()
+                        .background(Color(0xFF0D1729)).padding(12.dp)
                 ) {
                     Text(
                         "MY LIVE TV",
@@ -1061,9 +1047,6 @@ fun MyLiveTV() {
                         fontSize = 20.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
-
-                    Spacer(Modifier.height(5.dp))
-
                     Text(
                         "MALAYSIA • LIVE STREAM",
                         color = Color(0xFF8B9BB3),
@@ -1074,211 +1057,305 @@ fun MyLiveTV() {
                     Spacer(Modifier.height(18.dp))
 
                     Text(
-                        "SALURAN TV",
+                        "MENU UTAMA",
                         color = Color(0xFF8B9BB3),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
                     )
 
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
 
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .verticalScroll(rememberScrollState())
-                            .focusGroup()
+                    Button(
+                        onClick = {
+                            showPlaylistMenu = false
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (!showPlaylistMenu)
+                                Color(0xFF123B55) else CardBg
+                        ),
+                        shape = RoundedCornerShape(10.dp)
                     ) {
-                        channels.forEach { channel ->
+                        Text("▣  LIVE TV", fontSize = 11.sp)
+                    }
 
-                            val selected =
-                                currentChannel?.name == channel.name
+                    Button(
+                        onClick = {
+                            showPlaylistMenu = true
+                            playlistMessage = ""
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (showPlaylistMenu)
+                                Color(0xFF123B55) else CardBg
+                        ),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("☷  PLAYLIST SAYA", fontSize = 11.sp)
+                    }
 
-                            var focused by remember(channel.name) {
-                                mutableStateOf(false)
-                            }
+                    Spacer(Modifier.height(14.dp))
 
-                            val itemBackground = when {
-                                focused -> FocusChannelBg
-                                selected -> SelectedChannelBg
-                                else -> CardBg
-                            }
+                    if (!showPlaylistMenu) {
+                        Text(
+                            activePlaylist.name.uppercase(),
+                            color = Accent,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
 
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 9.dp)
-                                    .background(
-                                        itemBackground,
-                                        RoundedCornerShape(14.dp)
-                                    )
-                                    .then(
-                                        if (focused || selected) {
-                                            Modifier.border(
+                        Spacer(Modifier.height(8.dp))
+
+                        Column(
+                            Modifier.weight(1f).verticalScroll(
+                                rememberScrollState()
+                            ).focusGroup()
+                        ) {
+                            channels.forEach { channel ->
+                                val selected =
+                                    currentChannel?.name == channel.name
+
+                                var focused by remember(channel.name) {
+                                    mutableStateOf(false)
+                                }
+
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .padding(bottom = 9.dp)
+                                        .background(
+                                            when {
+                                                focused -> FocusChannelBg
+                                                selected -> SelectedChannelBg
+                                                else -> CardBg
+                                            },
+                                            RoundedCornerShape(14.dp)
+                                        )
+                                        .then(
+                                            if (focused || selected) Modifier.border(
                                                 1.5.dp,
                                                 if (focused) FocusChannelBorder
                                                 else SelectedChannelBorder,
                                                 RoundedCornerShape(14.dp)
-                                            )
-                                        } else Modifier
-                                    )
-                                    .onFocusChanged {
-                                        focused = it.isFocused
-                                    }
-                                    .focusable()
-                                    .clickable {
-                                        playChannel(channel)
-                                    }
-                                    .padding(9.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                ChannelLogo(channel, 42.dp)
-
-                                Spacer(Modifier.width(10.dp))
-
-                                Column(
-                                    modifier = Modifier.weight(1f)
+                                            ) else Modifier
+                                        )
+                                        .onFocusChanged {
+                                            focused = it.isFocused
+                                        }
+                                        .focusable()
+                                        .clickable { playChannel(channel) }
+                                        .padding(9.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        channel.name,
-                                        color = Color.White,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-
-                                    Text(
-                                        if (channel.url.isNotBlank())
-                                            "● M3U STREAM"
-                                        else "● WEB PLAYER",
-                                        color = if (channel.url.isNotBlank())
-                                            Color(0xFF65E6A5)
-                                        else Color(0xFF91A4C0),
-                                        fontSize = 8.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-
-                                if (selected) {
-                                    Text(
-                                        "✓",
-                                        color = Accent,
-                                        fontSize = 18.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
+                                    ChannelLogo(channel, 42.dp)
+                                    Spacer(Modifier.width(9.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            channel.name,
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            if (channel.url.isNotBlank())
+                                                "● M3U STREAM" else "● WEB PLAYER",
+                                            color = if (channel.url.isNotBlank())
+                                                Color(0xFF65E6A5)
+                                            else Color(0xFF91A4C0),
+                                            fontSize = 8.sp
+                                        )
+                                    }
+                                    if (selected) {
+                                        Text("✓", color = Accent)
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    Spacer(Modifier.height(8.dp))
+                        Button(
+                            onClick = { refreshPlaylist() },
+                            enabled = !loading,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF123B55)
+                            )
+                        ) {
+                            Text(
+                                if (loading) "MEMUAT..." else "↻ REFRESH PLAYLIST",
+                                fontSize = 10.sp
+                            )
+                        }
 
-                    Button(
-                        onClick = { refreshPlaylist() },
-                        enabled = !loading,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF123B55)
-                        ),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
                         Text(
-                            if (loading) "Memuat..." else "↻ REFRESH",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+                            "${channels.size} SALURAN",
+                            color = Color(0xFF8B9BB3),
+                            fontSize = 10.sp,
+                            modifier = Modifier.align(Alignment.CenterHorizontally)
+                                .padding(top = 8.dp)
+                        )
+                    } else {
+                        Column(
+                            Modifier.weight(1f).verticalScroll(
+                                rememberScrollState()
+                            )
+                        ) {
+                            Text(
+                                "SENARAI PLAYLIST",
+                                color = Color(0xFF8B9BB3),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+
+                            Spacer(Modifier.height(10.dp))
+
+                            playlists.forEach { source ->
+                                val active = activePlaylist.id == source.id
+
+                                Column(
+                                    Modifier.fillMaxWidth()
+                                        .padding(bottom = 9.dp)
+                                        .background(
+                                            if (active) SelectedChannelBg else CardBg,
+                                            RoundedCornerShape(12.dp)
+                                        )
+                                        .border(
+                                            if (active) 1.dp else 0.dp,
+                                            if (active) Accent else CardBg,
+                                            RoundedCornerShape(12.dp)
+                                        )
+                                        .clickable {
+                                            selectPlaylist(source)
+                                        }
+                                        .padding(10.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "☷",
+                                            color = Accent,
+                                            fontSize = 18.sp
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            source.name,
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (active) {
+                                            Text("✓", color = Color(0xFF65E6A5))
+                                        }
+                                    }
+
+                                    Text(
+                                        if (source.isMain) "Playlist asal MY LIVE TV"
+                                        else "Playlist M3U tambahan",
+                                        color = Color(0xFF91A4C0),
+                                        fontSize = 9.sp,
+                                        modifier = Modifier.padding(
+                                            start = 26.dp, top = 4.dp
+                                        )
+                                    )
+
+                                    if (!source.isMain) {
+                                        TextButton(
+                                            onClick = { deletePlaylist(source) },
+                                            contentPadding = PaddingValues(0.dp)
+                                        ) {
+                                            Text(
+                                                "PADAM PLAYLIST",
+                                                color = Color(0xFFFF8585),
+                                                fontSize = 9.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                playlistMessage = ""
+                                newPlaylistName = ""
+                                newPlaylistUrl = ""
+                                showAddDialog = true
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF087B59)
+                            )
+                        ) {
+                            Text("+ TAMBAH PLAYLIST", fontSize = 10.sp)
+                        }
+
+                        Spacer(Modifier.height(6.dp))
+
+                        Text(
+                            "${playlists.size} playlist disimpan",
+                            color = Color(0xFF8B9BB3),
+                            fontSize = 10.sp,
+                            modifier = Modifier.align(Alignment.CenterHorizontally)
                         )
                     }
-
-                    Text(
-                        "${channels.count { it.url.isNotBlank() }}/${channels.size} M3U",
-                        color = Color(0xFF8B9BB3),
-                        fontSize = 10.sp,
-                        modifier = Modifier
-                            .align(Alignment.CenterHorizontally)
-                            .padding(top = 8.dp)
-                    )
                 }
 
                 Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .background(DarkBg)
-                        .padding(18.dp)
+                    Modifier.weight(1f).fillMaxHeight()
+                        .background(DarkBg).padding(18.dp)
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column {
                             Text(
-                                "MY LIVE TV",
+                                if (showPlaylistMenu) "PENGURUSAN PLAYLIST"
+                                else "MY LIVE TV",
                                 color = Color.White,
                                 fontSize = 24.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
-
                             Text(
-                                currentChannel?.name
-                                    ?: "Platform Hiburan Malaysia",
+                                if (showPlaylistMenu)
+                                    "Tambah dan urus senarai M3U anda"
+                                else currentChannel?.name
+                                    ?: activePlaylist.name,
                                 color = Color(0xFF8B9BB3),
                                 fontSize = 12.sp
                             )
                         }
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .background(
+                        if (!showPlaylistMenu) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    Modifier.background(
                                         Color(0xFF38202B),
                                         RoundedCornerShape(20.dp)
-                                    )
-                                    .padding(
-                                        horizontal = 12.dp,
-                                        vertical = 7.dp
-                                    )
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically
+                                    ).padding(horizontal = 12.dp, vertical = 7.dp)
                                 ) {
-                                    Box(
-                                        Modifier
-                                            .size(7.dp)
-                                            .background(
-                                                Color(0xFFFF5252),
-                                                RoundedCornerShape(50)
-                                            )
-                                    )
-
-                                    Spacer(Modifier.width(6.dp))
-
                                     Text(
-                                        "LIVE TV",
+                                        "● LIVE TV",
                                         color = Color.White,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
-                            }
 
-                            if (currentChannel != null) {
-                                Spacer(Modifier.width(10.dp))
-
-                                Button(
-                                    onClick = {
-                                        fullscreen = true
-                                        if (webPageUrl.isBlank()) {
-                                            exoPlayer.play()
-                                        }
-                                    },
-                                    contentPadding = PaddingValues(
-                                        horizontal = 12.dp,
-                                        vertical = 8.dp
-                                    ),
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    Text("⛶ PENUH", fontSize = 11.sp)
+                                if (currentChannel != null) {
+                                    Spacer(Modifier.width(10.dp))
+                                    Button(
+                                        onClick = {
+                                            fullscreen = true
+                                            if (webPageUrl.isBlank()) exoPlayer.play()
+                                        },
+                                        contentPadding = PaddingValues(
+                                            horizontal = 12.dp, vertical = 8.dp
+                                        )
+                                    ) {
+                                        Text("⛶ PENUH", fontSize = 11.sp)
+                                    }
                                 }
                             }
                         }
@@ -1286,163 +1363,174 @@ fun MyLiveTV() {
 
                     Spacer(Modifier.height(16.dp))
 
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .background(
-                                Color(0xFF02050B),
-                                RoundedCornerShape(18.dp)
+                    if (showPlaylistMenu) {
+                        Column(
+                            Modifier.fillMaxSize().background(
+                                Color(0xFF0D1729), RoundedCornerShape(18.dp)
+                            ).padding(24.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                "☷",
+                                color = Accent,
+                                fontSize = 52.sp
                             )
-                            .border(
-                                1.dp,
-                                Color(0xFF24364D),
-                                RoundedCornerShape(18.dp)
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (currentChannel != null) {
-
-                            if (webPageUrl.isNotBlank()) {
-                                WebChannelView(
-                                    url = webPageUrl,
-                                    modifier = Modifier.fillMaxSize(),
-                                    onWebViewCreated = {
-                                        webViewRef = it
-                                    },
-                                    onStreamUrlDetected = {
-                                        detectedStreamUrl = it
-                                    },
-                                    onShowCustomView = { view, callback ->
-                                        mainActivity?.showWebCustomView(
-                                            view, callback
-                                        )
-                                    },
-                                    onHideCustomView = {
-                                        mainActivity?.hideWebCustomViewFromWeb()
-                                    }
-                                )
-                            } else {
-                                AndroidView(
-                                    modifier = Modifier.fillMaxSize(),
-                                    factory = {
-                                        PlayerView(it).apply {
-                                            player = exoPlayer
-                                            useController = true
-                                        }
-                                    },
-                                    update = {
-                                        it.player = exoPlayer
-                                    }
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                "PLAYLIST SAYA",
+                                color = Color.White,
+                                fontSize = 24.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "Pilih playlist di sebelah kiri untuk memuatkan salurannya.",
+                                color = Color(0xFF8B9BB3),
+                                fontSize = 13.sp
+                            )
+                            Spacer(Modifier.height(18.dp))
+                            Button(
+                                onClick = {
+                                    newPlaylistName = ""
+                                    newPlaylistUrl = ""
+                                    playlistMessage = ""
+                                    showAddDialog = true
+                                }
+                            ) {
+                                Text("+ TAMBAH PLAYLIST M3U")
+                            }
+                            if (playlistMessage.isNotBlank()) {
+                                Spacer(Modifier.height(12.dp))
+                                Text(
+                                    playlistMessage,
+                                    color = Color(0xFF65E6A5),
+                                    fontSize = 12.sp
                                 )
                             }
-
-                        } else {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(76.dp)
-                                        .background(
-                                            Color(0xFF10263D),
-                                            RoundedCornerShape(24.dp)
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        "▶",
-                                        color = Accent,
-                                        fontSize = 34.sp
+                        }
+                    } else {
+                        Box(
+                            Modifier.fillMaxWidth().weight(1f)
+                                .background(
+                                    Color(0xFF02050B),
+                                    RoundedCornerShape(18.dp)
+                                )
+                                .border(
+                                    1.dp, Color(0xFF24364D),
+                                    RoundedCornerShape(18.dp)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (currentChannel != null) {
+                                if (webPageUrl.isNotBlank()) {
+                                    WebChannelView(
+                                        url = webPageUrl,
+                                        modifier = Modifier.fillMaxSize(),
+                                        onWebViewCreated = { webViewRef = it },
+                                        onStreamUrlDetected = {
+                                            detectedStreamUrl = it
+                                        },
+                                        onShowCustomView = { view, callback ->
+                                            mainActivity?.showWebCustomView(
+                                                view, callback
+                                            )
+                                        },
+                                        onHideCustomView = {
+                                            mainActivity?.hideWebCustomViewFromWeb()
+                                        }
+                                    )
+                                } else {
+                                    AndroidView(
+                                        modifier = Modifier.fillMaxSize(),
+                                        factory = {
+                                            PlayerView(it).apply {
+                                                player = exoPlayer
+                                                useController = true
+                                            }
+                                        },
+                                        update = { it.player = exoPlayer }
                                     )
                                 }
+                            } else {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text("▶", color = Accent, fontSize = 54.sp)
+                                    Spacer(Modifier.height(16.dp))
+                                    Text(
+                                        "MY LIVE TV",
+                                        color = Color.White,
+                                        fontSize = 28.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        "Pilih saluran untuk mula menonton",
+                                        color = Color(0xFF8B9BB3),
+                                        fontSize = 13.sp
+                                    )
+                                    Spacer(Modifier.height(16.dp))
+                                    Text(
+                                        "${channels.size} SALURAN • ${activePlaylist.name.uppercase()}",
+                                        color = Accent,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
 
-                                Spacer(Modifier.height(18.dp))
+                        Spacer(Modifier.height(12.dp))
 
+                        if (detectedStreamUrl.isNotBlank()) {
+                            Text(
+                                "PAUTAN VIDEO DIKESAN:",
+                                color = Color(0xFF65E6A5),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            SelectionContainer {
                                 Text(
-                                    "MY LIVE TV",
+                                    detectedStreamUrl,
                                     color = Color.White,
-                                    fontSize = 28.sp,
-                                    fontWeight = FontWeight.ExtraBold
+                                    fontSize = 10.sp
                                 )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                        }
 
-                                Spacer(Modifier.height(8.dp))
-
-                                Text(
-                                    "Pilih saluran untuk mula menonton",
-                                    color = Color(0xFF8B9BB3),
-                                    fontSize = 13.sp
-                                )
-
-                                Spacer(Modifier.height(18.dp))
-
-                                Text(
-                                    "14 SALURAN • MALAYSIA",
+                        if (loading) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(
+                                    Modifier.size(18.dp),
                                     color = Accent,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    "Memuat playlist...",
+                                    color = Color.White,
+                                    fontSize = 12.sp
                                 )
                             }
                         }
-                    }
 
-                    Spacer(Modifier.height(12.dp))
-
-                    if (detectedStreamUrl.isNotBlank()) {
-                        Text(
-                            "PAUTAN VIDEO DIKESAN:",
-                            color = Color(0xFF65E6A5),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-
-                        Spacer(Modifier.height(4.dp))
-
-                        SelectionContainer {
+                        if (errorMessage.isNotBlank()) {
                             Text(
-                                detectedStreamUrl,
-                                color = Color.White,
-                                fontSize = 10.sp
-                            )
-                        }
-
-                        Spacer(Modifier.height(8.dp))
-                    }
-
-                    if (loading) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                color = Accent,
-                                strokeWidth = 2.dp
-                            )
-
-                            Spacer(Modifier.width(10.dp))
-
-                            Text(
-                                "Memuat playlist...",
-                                color = Color.White,
+                                errorMessage,
+                                color = Color(0xFFFF8585),
                                 fontSize = 12.sp
                             )
                         }
-                    }
 
-                    if (errorMessage.isNotBlank()) {
-                        Text(
-                            errorMessage,
-                            color = Color(0xFFFF8585),
-                            fontSize = 12.sp
-                        )
-                    }
-
-                    if (loaded) {
-                        Text(
-                            "✓ Playlist berjaya dikemas kini",
-                            color = Color(0xFF65E6A5),
-                            fontSize = 11.sp
-                        )
+                        if (loaded) {
+                            Text(
+                                "✓ ${channels.size} saluran dimuatkan • ${activePlaylist.name}",
+                                color = Color(0xFF65E6A5),
+                                fontSize = 11.sp
+                            )
+                        }
                     }
                 }
             }
