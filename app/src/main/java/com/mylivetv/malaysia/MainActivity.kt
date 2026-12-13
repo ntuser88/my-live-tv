@@ -81,6 +81,8 @@ private const val DEFAULT_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 " +
     "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
+private const val PREFS_NAME = "my_live_tv_playlists"
+
 private val DarkBg = Color(0xFF070B16)
 private val CardBg = Color(0xFF151F32)
 private val Accent = Color(0xFF19C8F5)
@@ -666,11 +668,12 @@ private fun channelLogoUrl(name: String): String {
     return "https://drive.google.com/uc?export=download&id=$id"
 }
 
+// SIMPAN & BACA PLAYLIST + TETAPAN TERAKHIR
 private fun readSavedPlaylists(
     context: android.content.Context
 ): List<PlaylistSource> {
     val prefs = context.getSharedPreferences(
-        "my_live_tv_playlists", android.content.Context.MODE_PRIVATE
+        PREFS_NAME, android.content.Context.MODE_PRIVATE
     )
 
     val result = mutableListOf(
@@ -717,8 +720,88 @@ private fun savePlaylists(
     }
 
     context.getSharedPreferences(
-        "my_live_tv_playlists", android.content.Context.MODE_PRIVATE
+        PREFS_NAME, android.content.Context.MODE_PRIVATE
     ).edit().putString("items", array.toString()).apply()
+}
+
+private fun saveActivePlaylistId(
+    context: android.content.Context,
+    playlistId: String
+) {
+    context.getSharedPreferences(
+        PREFS_NAME, android.content.Context.MODE_PRIVATE
+    ).edit().putString("active_playlist_id", playlistId).apply()
+}
+
+private fun readActivePlaylistId(
+    context: android.content.Context
+): String {
+    return context.getSharedPreferences(
+        PREFS_NAME, android.content.Context.MODE_PRIVATE
+    ).getString("active_playlist_id", "main") ?: "main"
+}
+
+private fun saveLastChannelName(
+    context: android.content.Context,
+    channelName: String
+) {
+    context.getSharedPreferences(
+        PREFS_NAME, android.content.Context.MODE_PRIVATE
+    ).edit().putString("last_channel_name", channelName).apply()
+}
+
+private fun readLastChannelName(
+    context: android.content.Context
+): String {
+    return context.getSharedPreferences(
+        PREFS_NAME, android.content.Context.MODE_PRIVATE
+    ).getString("last_channel_name", "") ?: ""
+}
+
+private fun saveLastCategory(
+    context: android.content.Context,
+    category: String
+) {
+    context.getSharedPreferences(
+        PREFS_NAME, android.content.Context.MODE_PRIVATE
+    ).edit().putString("last_category", category).apply()
+}
+
+private fun readLastCategory(
+    context: android.content.Context
+): String {
+    return context.getSharedPreferences(
+        PREFS_NAME, android.content.Context.MODE_PRIVATE
+    ).getString("last_category", "") ?: ""
+}
+
+private fun saveNavState(
+    context: android.content.Context,
+    showPlaylistMenu: Boolean,
+    menuMinimized: Boolean
+) {
+    context.getSharedPreferences(
+        PREFS_NAME, android.content.Context.MODE_PRIVATE
+    ).edit()
+        .putBoolean("show_playlist_menu", showPlaylistMenu)
+        .putBoolean("menu_minimized", menuMinimized)
+        .apply()
+}
+
+private fun readShowPlaylistMenu(
+    context: android.content.Context
+): Boolean {
+    return context.getSharedPreferences(
+        PREFS_NAME, android.content.Context.MODE_PRIVATE
+    ).getBoolean("show_playlist_menu", false)
+}
+
+private fun readMenuMinimized(
+    context: android.content.Context
+): Boolean {
+    return context.getSharedPreferences(
+        PREFS_NAME, android.content.Context.MODE_PRIVATE
+    ).getBoolean("menu_minimized", false)
 }
 
 class MainActivity : ComponentActivity() {
@@ -992,7 +1075,10 @@ fun MyLiveTV() {
         mutableStateOf(readSavedPlaylists(context))
     }
     var activePlaylist by remember {
-        mutableStateOf(playlists.first())
+        val savedId = readActivePlaylistId(context)
+        val initial = playlists.firstOrNull { it.id == savedId }
+            ?: playlists.first()
+        mutableStateOf(initial)
     }
     var channels by remember {
         mutableStateOf(defaultChannels)
@@ -1014,8 +1100,13 @@ fun MyLiveTV() {
     var subtitleUrl by remember { mutableStateOf("") }
     var subtitleMessage by remember { mutableStateOf("") }
 
-    var showPlaylistMenu by remember { mutableStateOf(false) }
-    var menuMinimized by remember { mutableStateOf(false) }
+    // STATE NAVIGASI TERAKHIR
+    var showPlaylistMenu by remember {
+        mutableStateOf(readShowPlaylistMenu(context))
+    }
+    var menuMinimized by remember {
+        mutableStateOf(readMenuMinimized(context))
+    }
 
     var showAddDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
@@ -1023,7 +1114,12 @@ fun MyLiveTV() {
     var playlistMessage by remember { mutableStateOf("") }
 
     val expandedCategories = remember {
-        mutableStateMapOf<String, Boolean>()
+        mutableStateMapOf<String, Boolean>().apply {
+            val savedCategory = readLastCategory(context)
+            if (savedCategory.isNotBlank()) {
+                this[savedCategory] = true
+            }
+        }
     }
 
     DisposableEffect(mainActivity) {
@@ -1069,131 +1165,18 @@ fun MyLiveTV() {
         subtitleMessage = ""
     }
 
-    fun refreshPlaylist(source: PlaylistSource = activePlaylist) {
-        if (loading) return
-
-        loading = true
-        errorMessage = ""
-        playlistMessage = ""
-
-        scope.launch {
-            try {
-                val loadedChannels = loadPlaylist(source.url)
-
-                channels = if (source.isMain) {
-                    mergeChannels(loadedChannels)
-                } else {
-                    loadedChannels
-                }
-
-                expandedCategories.clear()
-
-                loaded = true
-                closePlayer()
-                exoPlayer.stop()
-
-                playlistMessage =
-                    "${channels.size} saluran berjaya dimuatkan."
-
-            } catch (e: Exception) {
-                loaded = false
-                errorMessage =
-                    "Gagal memuat playlist: ${e.message}"
-            } finally {
-                loading = false
-            }
-        }
-    }
-
-    fun selectPlaylist(source: PlaylistSource) {
-        if (loading) return
-
-        activePlaylist = source
-        showPlaylistMenu = false
-        loaded = false
-        expandedCategories.clear()
-
-        refreshPlaylist(source)
-    }
-
-    fun addPlaylist() {
-        val name = newPlaylistName.trim()
-        val url = newPlaylistUrl.trim()
-
-        if (name.isBlank() || url.isBlank()) {
-            playlistMessage = "Sila isi nama dan URL playlist."
-            return
-        }
-
-        if (!url.startsWith("http://") &&
-            !url.startsWith("https://")
-        ) {
-            playlistMessage = "URL mesti bermula dengan http:// atau https://"
-            return
-        }
-
-        if (playlists.any { it.url.equals(url, true) }) {
-            playlistMessage = "Playlist ini sudah ditambah."
-            return
-        }
-
-        val item = PlaylistSource(
-            id = System.currentTimeMillis().toString(),
-            name = name,
-            url = url
-        )
-
-        playlists = playlists + item
-        savePlaylists(context, playlists)
-        newPlaylistName = ""
-        newPlaylistUrl = ""
-        showAddDialog = false
-        playlistMessage = "Playlist berjaya disimpan. Pilih playlist untuk memuatkannya."
-    }
-
-    fun deletePlaylist(source: PlaylistSource) {
-        if (source.isMain) return
-
-        playlists = playlists.filterNot { it.id == source.id }
-        savePlaylists(context, playlists)
-
-        if (activePlaylist.id == source.id) {
-            selectPlaylist(playlists.first())
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        refreshPlaylist()
-    }
-
-    BackHandler(
-        enabled = showAddDialog || showPlaylistMenu ||
-            showSubtitleDialog || webFullscreen ||
-            fullscreen || currentChannel != null
-    ) {
-        when {
-            showAddDialog -> showAddDialog = false
-            showSubtitleDialog -> showSubtitleDialog = false
-            showPlaylistMenu -> showPlaylistMenu = false
-            webFullscreen -> mainActivity?.hideWebCustomView()
-            fullscreen -> fullscreen = false
-            webPageUrl.isNotBlank() -> {
-                val browser = webViewRef
-                if (browser != null && browser.canGoBack()) {
-                    browser.goBack()
-                } else closePlayer()
-            }
-            else -> closePlayer()
-        }
-    }
-
-    // MAIN PLAY CHANNEL + SOKONGAN DRM
+    // MAIN PLAY CHANNEL + SOKONGAN DRM + SIMPAN SALURAN TERAKHIR
     fun playChannel(channel: Channel) {
         errorMessage = ""
         detectedStreamUrl = ""
         subtitleUrl = ""
         newSubtitleUrl = ""
         subtitleMessage = ""
+
+        val cat = channel.category.ifBlank { "Lain-lain" }
+        saveLastChannelName(context, channel.name)
+        saveLastCategory(context, cat)
+        expandedCategories[cat] = true
 
         // Sekat hanya jika DRM dikesan tetapi tiada licenseKey dalam playlist
         if (channel.drmType.isNotBlank() &&
@@ -1249,6 +1232,149 @@ fun MyLiveTV() {
             fullscreen = false
         } else {
             errorMessage = "${channel.name}: Sumber siaran belum tersedia."
+        }
+    }
+
+    fun refreshPlaylist(
+        source: PlaylistSource = activePlaylist,
+        restoreLastChannel: Boolean = false
+    ) {
+        if (loading) return
+
+        loading = true
+        errorMessage = ""
+        playlistMessage = ""
+
+        scope.launch {
+            try {
+                val loadedChannels = loadPlaylist(source.url)
+
+                channels = if (source.isMain) {
+                    mergeChannels(loadedChannels)
+                } else {
+                    loadedChannels
+                }
+
+                expandedCategories.clear()
+                val savedCategory = readLastCategory(context)
+                if (savedCategory.isNotBlank()) {
+                    expandedCategories[savedCategory] = true
+                }
+
+                loaded = true
+                closePlayer()
+                exoPlayer.stop()
+
+                playlistMessage =
+                    "${channels.size} saluran berjaya dimuatkan."
+
+                // Mainkan semula saluran terakhir jika aplikasi baru dibuka
+                if (restoreLastChannel && !showPlaylistMenu) {
+                    val lastName = readLastChannelName(context)
+                    if (lastName.isNotBlank()) {
+                        val lastChannel = channels.firstOrNull {
+                            it.name.equals(lastName, ignoreCase = true)
+                        }
+                        if (lastChannel != null) {
+                            playChannel(lastChannel)
+                        }
+                    }
+                }
+
+            } catch (e: Exception) {
+                loaded = false
+                errorMessage =
+                    "Gagal memuat playlist: ${e.message}"
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    fun selectPlaylist(source: PlaylistSource) {
+        if (loading) return
+
+        activePlaylist = source
+        saveActivePlaylistId(context, source.id)
+        showPlaylistMenu = false
+        saveNavState(context, false, menuMinimized)
+        loaded = false
+        expandedCategories.clear()
+
+        refreshPlaylist(source, restoreLastChannel = false)
+    }
+
+    fun addPlaylist() {
+        val name = newPlaylistName.trim()
+        val url = newPlaylistUrl.trim()
+
+        if (name.isBlank() || url.isBlank()) {
+            playlistMessage = "Sila isi nama dan URL playlist."
+            return
+        }
+
+        if (!url.startsWith("http://") &&
+            !url.startsWith("https://")
+        ) {
+            playlistMessage = "URL mesti bermula dengan http:// atau https://"
+            return
+        }
+
+        if (playlists.any { it.url.equals(url, true) }) {
+            playlistMessage = "Playlist ini sudah ditambah."
+            return
+        }
+
+        val item = PlaylistSource(
+            id = System.currentTimeMillis().toString(),
+            name = name,
+            url = url
+        )
+
+        playlists = playlists + item
+        savePlaylists(context, playlists)
+        newPlaylistName = ""
+        newPlaylistUrl = ""
+        showAddDialog = false
+        playlistMessage = "Playlist berjaya disimpan. Pilih playlist untuk memuatkannya."
+    }
+
+    fun deletePlaylist(source: PlaylistSource) {
+        if (source.isMain) return
+
+        playlists = playlists.filterNot { it.id == source.id }
+        savePlaylists(context, playlists)
+
+        if (activePlaylist.id == source.id) {
+            selectPlaylist(playlists.first())
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        refreshPlaylist(activePlaylist, restoreLastChannel = true)
+    }
+
+    BackHandler(
+        enabled = showAddDialog || showPlaylistMenu ||
+            showSubtitleDialog || webFullscreen ||
+            fullscreen || currentChannel != null
+    ) {
+        when {
+            showAddDialog -> showAddDialog = false
+            showSubtitleDialog -> showSubtitleDialog = false
+            showPlaylistMenu -> {
+                showPlaylistMenu = false
+                saveNavState(context, false, menuMinimized)
+            }
+            webFullscreen -> mainActivity?.hideWebCustomView()
+            fullscreen -> fullscreen = false
+            webPageUrl.isNotBlank() -> {
+                val browser = webViewRef
+                if (browser != null && browser.canGoBack()) {
+                    browser.goBack()
+                } else closePlayer()
+            }
+            else -> closePlayer()
         }
     }
 
@@ -1552,6 +1678,7 @@ fun MyLiveTV() {
                         IconButton(
                             onClick = {
                                 menuMinimized = !menuMinimized
+                                saveNavState(context, showPlaylistMenu, menuMinimized)
                             }
                         ) {
                             Text(
@@ -1576,7 +1703,10 @@ fun MyLiveTV() {
                         Spacer(Modifier.height(8.dp))
 
                         Button(
-                            onClick = { showPlaylistMenu = false },
+                            onClick = {
+                                showPlaylistMenu = false
+                                saveNavState(context, false, menuMinimized)
+                            },
                             modifier = Modifier.fillMaxWidth(),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (!showPlaylistMenu)
@@ -1590,6 +1720,7 @@ fun MyLiveTV() {
                         Button(
                             onClick = {
                                 showPlaylistMenu = true
+                                saveNavState(context, true, menuMinimized)
                                 playlistMessage = ""
                             },
                             modifier = Modifier.fillMaxWidth(),
@@ -1635,8 +1766,11 @@ fun MyLiveTV() {
                                                 RoundedCornerShape(10.dp)
                                             )
                                             .clickable {
-                                                expandedCategories[category] =
-                                                    !(expandedCategories[category] ?: false)
+                                                val newState = !(expandedCategories[category] ?: false)
+                                                expandedCategories[category] = newState
+                                                if (newState) {
+                                                    saveLastCategory(context, category)
+                                                }
                                             }
                                             .padding(
                                                 horizontal = 12.dp,
