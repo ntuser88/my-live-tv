@@ -769,6 +769,22 @@ class MainActivity : ComponentActivity() {
 
     var onWebFullscreenChanged: ((Boolean) -> Unit)? = null
 
+    fun setAppFullscreen(enabled: Boolean) {
+        if (enabled) {
+            window.decorView.systemUiVisibility =
+                View.SYSTEM_UI_FLAG_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
     fun showWebCustomView(
         view: View,
         callback: WebChromeClient.CustomViewCallback
@@ -1143,6 +1159,7 @@ fun MyLiveTV() {
     var errorMessage by remember { mutableStateOf("") }
     var toastMessage by remember { mutableStateOf("") }
     var webFullscreen by remember { mutableStateOf(false) }
+    var isFullscreen by remember { mutableStateOf(false) }
     var webPageUrl by remember { mutableStateOf("") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var detectedStreamUrl by remember { mutableStateOf("") }
@@ -1153,7 +1170,7 @@ fun MyLiveTV() {
     var subtitleUrl by remember { mutableStateOf("") }
     var subtitleMessage by remember { mutableStateOf("") }
 
-    // STATE NAVIGASI ADAPTIF
+    // STATE NAVIGASI ADAPTIF & CARIAN
     var showPlaylistMenu by remember {
         mutableStateOf(readShowPlaylistMenu(context))
     }
@@ -1162,11 +1179,19 @@ fun MyLiveTV() {
     }
     var showDrawer by remember { mutableStateOf(true) }
     var showOverlayControls by remember { mutableStateOf(true) }
+    var showSearch by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
 
     var showAddDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var newPlaylistUrl by remember { mutableStateOf("") }
     var playlistMessage by remember { mutableStateOf("") }
+
+    fun toggleFullscreen(enable: Boolean = !isFullscreen) {
+        isFullscreen = enable
+        if (enable) showDrawer = false
+        mainActivity?.setAppFullscreen(enable)
+    }
 
     // Auto-hide toast selepas 3 saat
     LaunchedEffect(toastMessage) {
@@ -1339,6 +1364,8 @@ fun MyLiveTV() {
         saveShowPlaylistMenu(context, false)
         selectedCategory = "Semua"
         saveLastCategory(context, "Semua")
+        searchQuery = ""
+        showSearch = false
 
         refreshPlaylist(source, restoreLastChannel = false)
     }
@@ -1460,7 +1487,7 @@ fun MyLiveTV() {
         }
     }
 
-    // Senarai kategori & saluran ditapis
+    // Senarai kategori & saluran ditapis (kategori + carian)
     val categories = remember(channels) {
         listOf("Semua") + channels
             .map { it.category.ifBlank { "Lain-lain" } }
@@ -1468,17 +1495,20 @@ fun MyLiveTV() {
             .sorted()
     }
 
-    val filteredChannels = remember(channels, selectedCategory) {
-        if (selectedCategory == "Semua" || !categories.contains(selectedCategory)) {
-            channels
-        } else {
-            channels.filter {
-                it.category.ifBlank { "Lain-lain" } == selectedCategory
-            }
+    val filteredChannels = remember(channels, selectedCategory, searchQuery) {
+        channels.filter { ch ->
+            val matchCategory = selectedCategory == "Semua" ||
+                !categories.contains(selectedCategory) ||
+                ch.category.ifBlank { "Lain-lain" } == selectedCategory
+
+            val matchSearch = searchQuery.isBlank() ||
+                ch.name.contains(searchQuery.trim(), ignoreCase = true)
+
+            matchCategory && matchSearch
         }
     }
 
-    // Komponen Pemain Video (diguna semula untuk Portrait & Landscape/TV)
+    // Komponen Pemain Video
     @Composable
     fun VideoPlayerSurface(modifier: Modifier) {
         Box(
@@ -1559,20 +1589,20 @@ fun MyLiveTV() {
         }
     }
 
-    // Komponen Senarai Saluran / Playlist (diguna semula untuk Portrait & Drawer TV)
+    // Komponen Senarai Saluran, Playlist & Carian
     @Composable
     fun ChannelAndPlaylistPanel(
         isOverlayDrawer: Boolean,
         modifier: Modifier
     ) {
         Column(modifier = modifier) {
-            // Bar Ikon Minimalis
+            // Bar Ikon Minimalis + Butang Search
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 OverlayIconButton(
                     label = "📺 TV",
@@ -1583,11 +1613,22 @@ fun MyLiveTV() {
                 }
 
                 OverlayIconButton(
-                    label = "☷ PLAYLIST",
+                    label = "☷ URUS",
                     active = showPlaylistMenu
                 ) {
                     showPlaylistMenu = true
+                    showSearch = false
                     saveShowPlaylistMenu(context, true)
+                }
+
+                if (!showPlaylistMenu) {
+                    OverlayIconButton(
+                        label = "🔍",
+                        active = showSearch
+                    ) {
+                        showSearch = !showSearch
+                        if (!showSearch) searchQuery = ""
+                    }
                 }
 
                 OverlayIconButton(label = "↻") {
@@ -1604,6 +1645,90 @@ fun MyLiveTV() {
             }
 
             if (!showPlaylistMenu) {
+                // Kotak Carian (muncul bila tekan 🔍)
+                AnimatedVisibility(visible = showSearch) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = {
+                            Text(
+                                "Cari nama saluran...",
+                                color = Color(0xFF8B9BB3),
+                                fontSize = 11.sp
+                            )
+                        },
+                        trailingIcon = {
+                            if (searchQuery.isNotBlank()) {
+                                Text(
+                                    "✕",
+                                    color = Color(0xFF91A4C0),
+                                    fontSize = 14.sp,
+                                    modifier = Modifier
+                                        .clickable { searchQuery = "" }
+                                        .padding(6.dp)
+                                )
+                            }
+                        },
+                        singleLine = true,
+                        textStyle = LocalTextStyle.current.copy(
+                            color = Color.White,
+                            fontSize = 12.sp
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+                }
+
+                // Senarai Playlist Mendatar terus di Tab TV
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp, bottom = 6.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(playlists, key = { it.id }) { source ->
+                        val active = activePlaylist.id == source.id
+                        var focused by remember(source.id) { mutableStateOf(false) }
+
+                        Box(
+                            modifier = Modifier
+                                .background(
+                                    color = when {
+                                        focused -> FocusChannelBg
+                                        active -> Color(0xFF0E4D3E)
+                                        else -> Color(0xFF111B2E)
+                                    },
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = when {
+                                        focused -> FocusChannelBorder
+                                        active -> Color(0xFF65E6A5)
+                                        else -> Color(0x33FFFFFF)
+                                    },
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .onFocusChanged { focused = it.isFocused }
+                                .focusable()
+                                .clickable {
+                                    if (!active) selectPlaylist(source)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = "☷ ${source.name}",
+                                color = if (active) Color(0xFF65E6A5) else Color(0xFFD0DCEB),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
                 // Kategori Mendatar (Filter Chips)
                 LazyRow(
                     modifier = Modifier.fillMaxWidth(),
@@ -1647,7 +1772,7 @@ fun MyLiveTV() {
                     }
                 }
 
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
 
                 // Senarai Saluran
                 LazyColumn(
@@ -1728,7 +1853,7 @@ fun MyLiveTV() {
                     }
                 }
             } else {
-                // Pengurusan Playlist Minimalis
+                // Pengurusan Playlist (Tambah / Padam)
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -1818,22 +1943,29 @@ fun MyLiveTV() {
 
             BackHandler(
                 enabled = showAddDialog || showSubtitleDialog ||
-                    webFullscreen || (!isPortrait && showDrawer && currentChannel != null) ||
+                    webFullscreen || isFullscreen ||
+                    (!isPortrait && showDrawer && currentChannel != null) ||
                     (webPageUrl.isNotBlank() && webViewRef?.canGoBack() == true)
             ) {
                 when {
                     showAddDialog -> showAddDialog = false
                     showSubtitleDialog -> showSubtitleDialog = false
                     webFullscreen -> mainActivity?.hideWebCustomView()
+                    isFullscreen -> toggleFullscreen(false)
                     !isPortrait && showDrawer && currentChannel != null -> showDrawer = false
                     webPageUrl.isNotBlank() && webViewRef?.canGoBack() == true ->
                         webViewRef?.goBack()
                 }
             }
 
-            if (isPortrait) {
-                // MOD PHONE (PORTRAIT): Video 16:9 di atas, Kategori & Saluran di bawah
-                Column(Modifier.fillMaxSize()) {
+            if (isPortrait && !isFullscreen) {
+                // MOD PHONE (PORTRAIT) + statusBarsPadding supaya tidak terlindung
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1841,18 +1973,20 @@ fun MyLiveTV() {
                     ) {
                         VideoPlayerSurface(Modifier.fillMaxSize())
 
-                        // Bar Kawalan Minimalis di penjuru atas video
                         if (currentChannel != null) {
                             Row(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    .padding(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 OverlayIconButton("CC") {
                                     subtitleMessage = if (webPageUrl.isNotBlank())
                                         "Sari kata WebView dikawal laman web." else ""
                                     showSubtitleDialog = true
+                                }
+                                OverlayIconButton("⛶") {
+                                    toggleFullscreen(true)
                                 }
                             }
                         }
@@ -1866,11 +2000,10 @@ fun MyLiveTV() {
                     )
                 }
             } else {
-                // MOD ANDROID TV / LANDSCAPE: Skrin Penuh + Laci Separa Lutsinar
+                // MOD ANDROID TV / LANDSCAPE / FULLSCREEN
                 Box(Modifier.fillMaxSize()) {
                     VideoPlayerSurface(Modifier.fillMaxSize())
 
-                    // Bar Atas Auto-Hide
                     AnimatedVisibility(
                         visible = showOverlayControls || showDrawer || currentChannel == null,
                         enter = fadeIn(),
@@ -1878,7 +2011,8 @@ fun MyLiveTV() {
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
-                            .padding(14.dp)
+                            .statusBarsPadding()
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1912,16 +2046,20 @@ fun MyLiveTV() {
                             }
 
                             if (currentChannel != null) {
-                                OverlayIconButton("CC") {
-                                    subtitleMessage = if (webPageUrl.isNotBlank())
-                                        "Sari kata WebView dikawal laman web." else ""
-                                    showSubtitleDialog = true
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OverlayIconButton("CC") {
+                                        subtitleMessage = if (webPageUrl.isNotBlank())
+                                            "Sari kata WebView dikawal laman web." else ""
+                                        showSubtitleDialog = true
+                                    }
+                                    OverlayIconButton(if (isFullscreen) "⤡ KELUAR" else "⛶ PENUH") {
+                                        toggleFullscreen(!isFullscreen)
+                                    }
                                 }
                             }
                         }
                     }
 
-                    // Laci Kiri Separa Lutsinar
                     AnimatedVisibility(
                         visible = showDrawer,
                         enter = fadeIn() + slideInHorizontally(initialOffsetX = { -it }),
@@ -1937,6 +2075,8 @@ fun MyLiveTV() {
                                 .fillMaxSize()
                                 .background(Color(0xD90A1220))
                                 .border(1.dp, Color(0x3319C8F5))
+                                .statusBarsPadding()
+                                .navigationBarsPadding()
                         )
                     }
                 }
@@ -1949,6 +2089,7 @@ fun MyLiveTV() {
                 exit = fadeOut(),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
                     .padding(bottom = 20.dp)
             ) {
                 Box(
@@ -2026,6 +2167,7 @@ fun MyLiveTV() {
                 exit = fadeOut() + slideOutHorizontally(targetOffsetX = { it / 2 }),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
+                    .statusBarsPadding()
                     .padding(top = 56.dp, end = 14.dp)
             ) {
                 Column(
