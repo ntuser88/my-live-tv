@@ -2,6 +2,8 @@
 package com.mylivetv.malaysia
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -16,6 +18,7 @@ import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
@@ -32,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -47,7 +51,6 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
-import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -336,6 +339,7 @@ private fun channelColor(name: String): Color {
     }
 }
 
+// LOGO SALURAN
 private fun channelLogoUrl(name: String): String {
     val files = mapOf(
         "TV1" to "RTM TV1 logo 2013.png",
@@ -346,7 +350,6 @@ private fun channelLogoUrl(name: String): String {
         "TV6" to "TV6 Logo.jpg",
         "8TV" to "Logo 8TV Malaysia.png",
         "TV9" to "TV9 Malaysia Logo 2021.png",
-        "TV AlHijrah" to "TV Alhijrah (2013).svg",
         "TVS" to "TVS logo (2024).png"
     )
 
@@ -365,17 +368,64 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+// PAPARAN LOGO BAHARU
 @Composable
 private fun ChannelLogo(
     channel: Channel,
     size: androidx.compose.ui.unit.Dp = 52.dp
 ) {
-    var imageFailed by remember(channel.name) {
-        mutableStateOf(false)
+    var logoBitmap by remember(channel.name) {
+        mutableStateOf<Bitmap?>(null)
     }
 
     val logoUrl = remember(channel.name) {
         channelLogoUrl(channel.name)
+    }
+
+    LaunchedEffect(logoUrl) {
+        logoBitmap = null
+
+        if (logoUrl.isNotBlank()) {
+            logoBitmap = withContext(Dispatchers.IO) {
+                try {
+                    val connection =
+                        URL(logoUrl).openConnection()
+                            as HttpURLConnection
+
+                    connection.instanceFollowRedirects = true
+                    connection.connectTimeout = 15000
+                    connection.readTimeout = 20000
+                    connection.requestMethod = "GET"
+
+                    connection.setRequestProperty(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 15) " +
+                            "AppleWebKit/537.36 " +
+                            "(KHTML, like Gecko) Chrome/131.0.0.0 " +
+                            "Mobile Safari/537.36"
+                    )
+
+                    connection.setRequestProperty(
+                        "Accept",
+                        "image/png,image/jpeg,image/webp,image/*,*/*"
+                    )
+
+                    try {
+                        if (connection.responseCode in 200..299) {
+                            connection.inputStream.use { stream ->
+                                BitmapFactory.decodeStream(stream)
+                            }
+                        } else {
+                            null
+                        }
+                    } finally {
+                        connection.disconnect()
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
     }
 
     Box(
@@ -392,17 +442,16 @@ private fun ChannelLogo(
             ),
         contentAlignment = Alignment.Center
     ) {
-        if (logoUrl.isNotBlank() && !imageFailed) {
-            AsyncImage(
-                model = logoUrl,
+        val bitmap = logoBitmap
+
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
                 contentDescription = channel.name,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(5.dp),
-                contentScale = ContentScale.Fit,
-                onError = {
-                    imageFailed = true
-                }
+                contentScale = ContentScale.Fit
             )
         } else {
             Text(
