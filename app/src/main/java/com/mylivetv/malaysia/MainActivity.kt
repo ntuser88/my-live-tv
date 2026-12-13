@@ -260,6 +260,23 @@ private fun blockedAdResponse() = WebResourceResponse(
 private fun cleanChannelName(name: String) =
     name.substringBefore(" [").trim()
 
+private fun resolveChannelDisplayNumber(
+    channel: Channel,
+    primaryList: List<Channel>,
+    fallbackList: List<Channel> = emptyList()
+): Int {
+    channel.channelNumber?.let { if (it > 0) return it }
+    val idxInPrimary = primaryList.indexOfFirst {
+        it.name.equals(channel.name, ignoreCase = true) && it.url == channel.url
+    }
+    if (idxInPrimary >= 0) return idxInPrimary + 1
+    val idxInFallback = fallbackList.indexOfFirst {
+        it.name.equals(channel.name, ignoreCase = true) && it.url == channel.url
+    }
+    if (idxInFallback >= 0) return idxInFallback + 1
+    return 1
+}
+
 private fun extractDigitFromComposeKey(key: Key): Int? = when (key) {
     Key.Zero, Key.NumPad0 -> 0
     Key.One, Key.NumPad1 -> 1
@@ -1868,6 +1885,53 @@ private fun HeaderTabMoveButton(
 }
 
 @Composable
+private fun ChannelOpenBadge(
+    channelNumber: Int,
+    channelName: String,
+    visible: Boolean,
+    modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn() + scaleIn(initialScale = 0.9f),
+        exit = fadeOut() + scaleOut(targetScale = 0.94f),
+        modifier = modifier
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .background(Color(0xE608111E), RoundedCornerShape(12.dp))
+                .border(1.5.dp, Accent, RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 7.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .background(Accent.copy(alpha = 0.22f), RoundedCornerShape(8.dp))
+                    .border(1.dp, FocusChannelBorder.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "CH $channelNumber",
+                    color = Accent,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+            Text(
+                text = channelName,
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
 private fun ChannelLogo(
     channel: Channel,
     size: androidx.compose.ui.unit.Dp = 42.dp
@@ -2140,6 +2204,8 @@ fun MyLiveTV() {
     var isReorderMode by remember { mutableStateOf(false) }
 
     var currentChannel by remember { mutableStateOf<Channel?>(null) }
+    var channelOpenTrigger by remember { mutableStateOf(0) }
+    var showChannelNumberOnOpen by remember { mutableStateOf(false) }
     var hasRetriedHls by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
@@ -2250,6 +2316,31 @@ fun MyLiveTV() {
     var exportingPlaylist by remember { mutableStateOf(false) }
     var pendingExportContent by remember { mutableStateOf("") }
     var pendingExportFileName by remember { mutableStateOf("MyLiveTV_Playlist.m3u") }
+
+    val activeChannelList = when {
+        showFavorites -> favoriteChannels
+        activeFolderId != null -> folderChannels[activeFolderId].orEmpty()
+        else -> channels
+    }
+
+    val currentOpenedChannelNumber = remember(currentChannel, activeChannelList, channels) {
+        val ch = currentChannel ?: return@remember null
+        resolveChannelDisplayNumber(
+            channel = ch,
+            primaryList = activeChannelList,
+            fallbackList = channels
+        )
+    }
+
+    LaunchedEffect(currentChannel, channelOpenTrigger) {
+        if (currentChannel != null && channelOpenTrigger > 0) {
+            showChannelNumberOnOpen = true
+            delay(3500)
+            showChannelNumberOnOpen = false
+        } else {
+            showChannelNumberOnOpen = false
+        }
+    }
 
     val hasModalOpen = showExitDialog || channelToAddTo != null ||
         showCreateFolderDialog || editingFolder != null ||
@@ -2517,6 +2608,7 @@ fun MyLiveTV() {
         exoPlayer.pause()
         exoPlayer.clearMediaItems()
         currentChannel = null
+        showChannelNumberOnOpen = false
         hasRetriedHls = false
         detectedStreamUrl = ""
         activeSubtitleUri = null
@@ -2648,6 +2740,7 @@ fun MyLiveTV() {
         availableSubtitleTracks = emptyList()
         selectedSubtitleTrackId = ""
         subtitleDisabled = false
+        channelOpenTrigger += 1
 
         saveLastChannelName(context, channel.name)
         if (closeDrawerAfter) {
@@ -2711,6 +2804,7 @@ fun MyLiveTV() {
             webPageUrl = channel.pageUrl
             consecutiveSkipCount = 0
         } else {
+            currentChannel = channel
             setPlayerError(
                 channel = channel,
                 shortCode = "TIADA URL",
@@ -2718,12 +2812,6 @@ fun MyLiveTV() {
                 allowAutoSkip = true
             )
         }
-    }
-
-    val activeChannelList = when {
-        showFavorites -> favoriteChannels
-        activeFolderId != null -> folderChannels[activeFolderId].orEmpty()
-        else -> channels
     }
 
     val categories = remember(activeChannelList) {
@@ -3497,6 +3585,17 @@ fun MyLiveTV() {
                 }
             }
 
+            if (currentChannel != null && currentOpenedChannelNumber != null) {
+                ChannelOpenBadge(
+                    channelNumber = currentOpenedChannelNumber,
+                    channelName = currentChannel?.name.orEmpty(),
+                    visible = showChannelNumberOnOpen,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(12.dp)
+                )
+            }
+
             if (loading || exportingPlaylist) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(32.dp),
@@ -3997,7 +4096,6 @@ fun MyLiveTV() {
                 }
 
                 if (!isSearchTypingMode) {
-                    // Hanya fokus apabila dinavigasi; buka papan kekunci HANYA apabila ditekan OK (DirectionCenter/Enter/klik)
                     Row(
                         modifier = Modifier
                             .weight(1f)
@@ -4708,7 +4806,11 @@ fun MyLiveTV() {
                         }
                     ) { idx, channel ->
                         val selected = currentChannel?.name == channel.name
-                        val displayNumber = channel.channelNumber ?: (idx + 1)
+                        val displayNumber = resolveChannelDisplayNumber(
+                            channel = channel,
+                            primaryList = activeChannelList,
+                            fallbackList = channels
+                        ).let { if (channel.channelNumber != null) it else idx + 1 }
                         val isFav = favoriteChannels.any { isSameChannel(it, channel) }
                         val savedInFolderCount = folders.count { f ->
                             folderChannels[f.id].orEmpty().any { isSameChannel(it, channel) }
@@ -5397,8 +5499,9 @@ fun MyLiveTV() {
                                             .background(Color(0x990A1220), RoundedCornerShape(10.dp))
                                             .padding(horizontal = 12.dp, vertical = 6.dp)
                                     ) {
+                                        val chNumLabel = currentOpenedChannelNumber?.let { "CH $it • " }.orEmpty()
                                         Text(
-                                            currentChannel?.name ?: "",
+                                            "$chNumLabel${currentChannel?.name.orEmpty()}",
                                             color = Color.White,
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Bold
