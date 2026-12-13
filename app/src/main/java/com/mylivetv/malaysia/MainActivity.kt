@@ -1,5 +1,6 @@
 package com.mylivetv.malaysia
 
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
@@ -8,6 +9,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
@@ -21,7 +23,9 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -29,6 +33,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Image
@@ -94,6 +100,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
@@ -250,6 +257,46 @@ private fun detectChannelCategory(
     }
 }
 
+// PENUKAR PAUTAN GOOGLE DRIVE KEPADA DIRECT DOWNLOAD
+private fun normalizePlaylistUrl(rawUrl: String): String {
+    val trimmed = rawUrl.trim()
+    if (trimmed.startsWith("local://")) return trimmed
+
+    val driveRegex = Regex(
+        """https?://drive\.google\.com/(?:file/d/|open\?id=|uc\?(?:.*&)?id=)([a-zA-Z0-9_-]+)""",
+        RegexOption.IGNORE_CASE
+    )
+    val match = driveRegex.find(trimmed)
+    return if (match != null) {
+        val fileId = match.groupValues[1]
+        "https://drive.google.com/uc?export=download&id=$fileId"
+    } else {
+        trimmed
+    }
+}
+
+private fun getFileNameFromUri(context: Context, uri: Uri): String {
+    var result: String? = null
+    if (uri.scheme == "content") {
+        try {
+            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) result = cursor.getString(idx)
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+    if (result == null) {
+        result = uri.lastPathSegment?.substringAfterLast('/')
+    }
+    return result
+        ?.substringBeforeLast(".")
+        ?.takeIf { it.isNotBlank() }
+        ?: "Playlist Tempatan"
+}
+
 // PARSER M3U + SOKONGAN DRM (WIDEVINE & CLEARKEY)
 private fun parseM3U(content: String): List<Channel> {
     val result = mutableListOf<Channel>()
@@ -370,12 +417,32 @@ private fun parseM3U(content: String): List<Channel> {
     return result
 }
 
-private suspend fun loadPlaylist(url: String): List<Channel> {
+private suspend fun loadPlaylist(context: Context, url: String): List<Channel> {
     return withContext(Dispatchers.IO) {
+        if (url.startsWith("local://")) {
+            val fileName = url.removePrefix("local://")
+            val file = File(context.filesDir, fileName)
+            if (!file.exists()) {
+                throw Exception("Fail playlist tempatan tidak dijumpai.")
+            }
+            val content = file.readText()
+                .trimStart('\uFEFF', ' ', '\n', '\r', '\t')
+            if (!content.startsWith("#EXTM3U")) {
+                throw Exception("Fail M3U tempatan tidak sah.")
+            }
+            val channels = parseM3U(content)
+            if (channels.isEmpty()) {
+                throw Exception("Tiada saluran dijumpai dalam fail.")
+            }
+            return@withContext channels
+        }
+
+        val finalUrl = normalizePlaylistUrl(url)
         val connection =
-            URL(url).openConnection() as HttpURLConnection
+            URL(finalUrl).openConnection() as HttpURLConnection
 
         try {
+            connection.instanceFollowRedirects = true
             connection.connectTimeout = 15000
             connection.readTimeout = 20000
             connection.requestMethod = "GET"
@@ -390,9 +457,10 @@ private suspend fun loadPlaylist(url: String): List<Channel> {
             val content = connection.inputStream
                 .bufferedReader()
                 .use { it.readText() }
+                .trimStart('\uFEFF', ' ', '\n', '\r', '\t')
 
-            if (!content.trimStart().startsWith("#EXTM3U")) {
-                throw Exception("Fail M3U tidak sah.")
+            if (!content.startsWith("#EXTM3U")) {
+                throw Exception("Fail M3U tidak sah atau fail Google Drive masih Private.")
             }
 
             val channels = parseM3U(content)
@@ -493,7 +561,7 @@ private fun buildClearKeyJson(rawKey: String): String? {
 
 @OptIn(UnstableApi::class)
 private fun createChannelMediaSource(
-    context: android.content.Context,
+    context: Context,
     channel: Channel,
     subtitleUrl: String = ""
 ): androidx.media3.exoplayer.source.MediaSource {
@@ -674,10 +742,10 @@ private fun channelLogoUrl(name: String): String {
 
 // SIMPAN & BACA PLAYLIST + TETAPAN TERAKHIR
 private fun readSavedPlaylists(
-    context: android.content.Context
+    context: Context
 ): List<PlaylistSource> {
     val prefs = context.getSharedPreferences(
-        PREFS_NAME, android.content.Context.MODE_PRIVATE
+        PREFS_NAME, Context.MODE_PRIVATE
     )
 
     val result = mutableListOf(
@@ -708,7 +776,7 @@ private fun readSavedPlaylists(
 }
 
 private fun savePlaylists(
-    context: android.content.Context,
+    context: Context,
     playlists: List<PlaylistSource>
 ) {
     val array = JSONArray()
@@ -724,47 +792,47 @@ private fun savePlaylists(
     }
 
     context.getSharedPreferences(
-        PREFS_NAME, android.content.Context.MODE_PRIVATE
+        PREFS_NAME, Context.MODE_PRIVATE
     ).edit().putString("items", array.toString()).apply()
 }
 
-private fun saveActivePlaylistId(context: android.content.Context, id: String) {
-    context.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+private fun saveActivePlaylistId(context: Context, id: String) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         .edit().putString("active_playlist_id", id).apply()
 }
 
-private fun readActivePlaylistId(context: android.content.Context): String {
-    return context.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+private fun readActivePlaylistId(context: Context): String {
+    return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         .getString("active_playlist_id", "main") ?: "main"
 }
 
-private fun saveLastChannelName(context: android.content.Context, name: String) {
-    context.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+private fun saveLastChannelName(context: Context, name: String) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         .edit().putString("last_channel_name", name).apply()
 }
 
-private fun readLastChannelName(context: android.content.Context): String {
-    return context.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+private fun readLastChannelName(context: Context): String {
+    return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         .getString("last_channel_name", "") ?: ""
 }
 
-private fun saveLastCategory(context: android.content.Context, category: String) {
-    context.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+private fun saveLastCategory(context: Context, category: String) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         .edit().putString("last_category", category).apply()
 }
 
-private fun readLastCategory(context: android.content.Context): String {
-    return context.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+private fun readLastCategory(context: Context): String {
+    return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         .getString("last_category", "Semua") ?: "Semua"
 }
 
-private fun saveShowPlaylistMenu(context: android.content.Context, show: Boolean) {
-    context.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+private fun saveShowPlaylistMenu(context: Context, show: Boolean) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         .edit().putBoolean("show_playlist_menu", show).apply()
 }
 
-private fun readShowPlaylistMenu(context: android.content.Context): Boolean {
-    return context.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+private fun readShowPlaylistMenu(context: Context): Boolean {
+    return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         .getBoolean("show_playlist_menu", false)
 }
 
@@ -1191,10 +1259,23 @@ fun MyLiveTV() {
     var showSearch by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
 
+    // STATE TAMBAH & EDIT PLAYLIST
     var showAddDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var newPlaylistUrl by remember { mutableStateOf("") }
     var playlistMessage by remember { mutableStateOf("") }
+
+    var editingPlaylist by remember { mutableStateOf<PlaylistSource?>(null) }
+    var editPlaylistName by remember { mutableStateOf("") }
+    var editPlaylistUrl by remember { mutableStateOf("") }
+    var editPlaylistMessage by remember { mutableStateOf("") }
+    var isLocalEditing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(editingPlaylist) {
+        if (editingPlaylist != null) {
+            isLocalEditing = editingPlaylist!!.url.startsWith("local://")
+        }
+    }
 
     fun toggleFullscreen(enable: Boolean = !isFullscreen) {
         isFullscreen = enable
@@ -1333,7 +1414,7 @@ fun MyLiveTV() {
 
         scope.launch {
             try {
-                val loadedChannels = loadPlaylist(source.url)
+                val loadedChannels = loadPlaylist(context, source.url)
 
                 channels = if (source.isMain) {
                     mergeChannels(loadedChannels)
@@ -1379,9 +1460,63 @@ fun MyLiveTV() {
         refreshPlaylist(source, restoreLastChannel = false)
     }
 
+    // PEMILIH FAIL M3U TEMPATAN (UPLOAD PLAYLIST)
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            try {
+                val rawContent = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)
+                        ?.bufferedReader()
+                        ?.use { it.readText() }
+                        ?.trimStart('\uFEFF', ' ', '\n', '\r', '\t')
+                        .orEmpty()
+                }
+
+                if (!rawContent.startsWith("#EXTM3U")) {
+                    errorMessage = "Fail dipilih bukan format M3U (#EXTM3U) yang sah."
+                    return@launch
+                }
+
+                val parsedTest = parseM3U(rawContent)
+                if (parsedTest.isEmpty()) {
+                    errorMessage = "Tiada saluran dijumpai dalam fail M3U tersebut."
+                    return@launch
+                }
+
+                val newId = System.currentTimeMillis().toString()
+                val localFileName = "local_$newId.m3u"
+                withContext(Dispatchers.IO) {
+                    File(context.filesDir, localFileName).writeText(rawContent)
+                }
+
+                val baseName = getFileNameFromUri(context, uri)
+                val finalName = if (playlists.any { it.name.equals(baseName, true) }) {
+                    "$baseName (${playlists.size})"
+                } else {
+                    baseName
+                }
+
+                val item = PlaylistSource(
+                    id = newId,
+                    name = finalName,
+                    url = "local://$localFileName"
+                )
+
+                playlists = playlists + item
+                savePlaylists(context, playlists)
+                selectPlaylist(item)
+            } catch (e: Exception) {
+                errorMessage = "Gagal muat naik fail: ${e.message}"
+            }
+        }
+    }
+
     fun addPlaylist() {
         val name = newPlaylistName.trim()
-        val url = newPlaylistUrl.trim()
+        val url = normalizePlaylistUrl(newPlaylistUrl)
 
         if (name.isBlank() || url.isBlank()) {
             playlistMessage = "Sila isi nama dan URL playlist."
@@ -1409,17 +1544,64 @@ fun MyLiveTV() {
         newPlaylistName = ""
         newPlaylistUrl = ""
         showAddDialog = false
-        toastMessage = "Playlist berjaya disimpan."
+        toastMessage = "✓ Playlist berjaya disimpan."
+    }
+
+    fun saveEditedPlaylist() {
+        val target = editingPlaylist ?: return
+        val name = editPlaylistName.trim()
+        val isLocal = target.url.startsWith("local://")
+        val url = if (isLocal) target.url else normalizePlaylistUrl(editPlaylistUrl)
+
+        if (name.isBlank() || url.isBlank()) {
+            editPlaylistMessage = "Sila isi nama dan URL playlist."
+            return
+        }
+
+        if (!isLocal && !url.startsWith("http://") && !url.startsWith("https://")) {
+            editPlaylistMessage = "URL mesti bermula dengan http:// atau https://"
+            return
+        }
+
+        if (!isLocal && playlists.any { it.id != target.id && it.url.equals(url, true) }) {
+            editPlaylistMessage = "URL ini sudah digunakan oleh playlist lain."
+            return
+        }
+
+        val updated = target.copy(name = name, url = url)
+        playlists = playlists.map { if (it.id == target.id) updated else it }
+        savePlaylists(context, playlists)
+
+        editingPlaylist = null
+        editPlaylistMessage = ""
+
+        if (activePlaylist.id == updated.id) {
+            activePlaylist = updated
+            if (target.url != updated.url) {
+                refreshPlaylist(updated, restoreLastChannel = false)
+            } else {
+                toastMessage = "✓ Nama playlist dikemas kini."
+            }
+        } else {
+            toastMessage = "✓ Playlist dikemas kini."
+        }
     }
 
     fun deletePlaylist(source: PlaylistSource) {
         if (source.isMain) return
+
+        if (source.url.startsWith("local://")) {
+            val file = File(context.filesDir, source.url.removePrefix("local://"))
+            if (file.exists()) file.delete()
+        }
 
         playlists = playlists.filterNot { it.id == source.id }
         savePlaylists(context, playlists)
 
         if (activePlaylist.id == source.id) {
             selectPlaylist(playlists.first())
+        } else {
+            toastMessage = "Playlist dipadam."
         }
     }
 
@@ -1881,7 +2063,7 @@ fun MyLiveTV() {
                     }
                 }
             } else {
-                // Pengurusan Playlist (Tambah / Padam)
+                // Pengurusan Playlist (Tambah URL / Upload Fail / Edit / Padam)
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -1892,6 +2074,7 @@ fun MyLiveTV() {
                 ) {
                     playlists.forEach { source ->
                         val active = activePlaylist.id == source.id
+                        val isLocal = source.url.startsWith("local://")
 
                         Row(
                             modifier = Modifier
@@ -1914,10 +2097,17 @@ fun MyLiveTV() {
                                     source.name,
                                     color = Color.White,
                                     fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    if (source.isMain) "Playlist asal" else "M3U tambahan",
+                                    when {
+                                        source.isMain -> "Playlist asal"
+                                        isLocal -> "Fail M3U dimuat naik"
+                                        source.url.contains("drive.google.com") -> "Google Drive M3U"
+                                        else -> "URL M3U tambahan"
+                                    },
                                     color = Color(0xFF91A4C0),
                                     fontSize = 9.sp
                                 )
@@ -1929,18 +2119,44 @@ fun MyLiveTV() {
 
                             if (!source.isMain) {
                                 Spacer(Modifier.width(8.dp))
-                                Text(
-                                    "✕",
-                                    color = Color(0xFFFF8585),
-                                    fontSize = 14.sp,
+
+                                // Butang Edit Playlist
+                                Box(
                                     modifier = Modifier
+                                        .background(Color(0xFF1E2E47), RoundedCornerShape(6.dp))
+                                        .border(1.dp, Color(0x4419C8F5), RoundedCornerShape(6.dp))
+                                        .focusable()
+                                        .clickable {
+                                            editPlaylistName = source.name
+                                            editPlaylistUrl = if (isLocal) "" else source.url
+                                            editPlaylistMessage = ""
+                                            editingPlaylist = source
+                                        }
+                                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                                ) {
+                                    Text("✎", color = Accent, fontSize = 12.sp)
+                                }
+
+                                Spacer(Modifier.width(6.dp))
+
+                                // Butang Padam Playlist
+                                Box(
+                                    modifier = Modifier
+                                        .background(Color(0xFF331820), RoundedCornerShape(6.dp))
+                                        .border(1.dp, Color(0x44FF8585), RoundedCornerShape(6.dp))
+                                        .focusable()
                                         .clickable { deletePlaylist(source) }
-                                        .padding(4.dp)
-                                )
+                                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                                ) {
+                                    Text("✕", color = Color(0xFFFF8585), fontSize = 12.sp)
+                                }
                             }
                         }
                     }
 
+                    Spacer(Modifier.height(4.dp))
+
+                    // Butang Tambah URL / Link Google Drive
                     Button(
                         onClick = {
                             playlistMessage = ""
@@ -1954,7 +2170,21 @@ fun MyLiveTV() {
                         ),
                         shape = RoundedCornerShape(10.dp)
                     ) {
-                        Text("+ TAMBAH PLAYLIST M3U", fontSize = 11.sp)
+                        Text("+ TAMBAH URL / DRIVE M3U", fontSize = 11.sp)
+                    }
+
+                    // Butang Upload Fail M3U dari Peranti
+                    Button(
+                        onClick = {
+                            filePickerLauncher.launch(arrayOf("*/*"))
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF17617D)
+                        ),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("↑ UPLOAD FAIL M3U", fontSize = 11.sp)
                     }
                 }
             }
@@ -1976,13 +2206,14 @@ fun MyLiveTV() {
             }
 
             BackHandler(
-                enabled = showAddDialog || showSubtitleDialog ||
-                    webFullscreen || isFullscreen ||
+                enabled = showAddDialog || editingPlaylist != null ||
+                    showSubtitleDialog || webFullscreen || isFullscreen ||
                     (!isPortrait && showDrawer && currentChannel != null) ||
                     (webPageUrl.isNotBlank() && webViewRef?.canGoBack() == true)
             ) {
                 when {
                     showAddDialog -> showAddDialog = false
+                    editingPlaylist != null -> editingPlaylist = null
                     showSubtitleDialog -> showSubtitleDialog = false
                     webFullscreen -> mainActivity?.hideWebCustomView()
                     isFullscreen -> toggleFullscreen(false)
@@ -2136,48 +2367,312 @@ fun MyLiveTV() {
                 }
             }
 
-            // DIALOG TAMBAH PLAYLIST
+            // PANEL TAMBAH PLAYLIST TERAPUNG (GAYA PANEL CC)
             if (showAddDialog) {
-                AlertDialog(
-                    onDismissRequest = { showAddDialog = false },
-                    title = { Text("Tambah Playlist M3U") },
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedTextField(
-                                value = newPlaylistName,
-                                onValueChange = { newPlaylistName = it },
-                                label = { Text("Nama playlist") },
-                                singleLine = true
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0x66000000))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            showAddDialog = false
+                        }
+                )
+            }
+
+            AnimatedVisibility(
+                visible = showAddDialog,
+                enter = fadeIn() + scaleIn(initialScale = 0.92f),
+                exit = fadeOut() + scaleOut(targetScale = 0.92f),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .imePadding()
+                    .padding(20.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 360.dp)
+                        .fillMaxWidth()
+                        .background(
+                            color = Color(0xE60A1220),
+                            shape = RoundedCornerShape(18.dp)
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = Color(0x6619C8F5),
+                            shape = RoundedCornerShape(18.dp)
+                        )
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            "TAMBAH PLAYLIST M3U",
+                            color = Accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            "✕",
+                            color = Color(0xFF91A4C0),
+                            fontSize = 16.sp,
+                            modifier = Modifier
+                                .clickable { showAddDialog = false }
+                                .padding(horizontal = 4.dp)
+                        )
+                    }
+
+                    Text(
+                        "Sokong pautan .m3u terus atau pautan kongsi Google Drive",
+                        color = Color(0xFF91A4C0),
+                        fontSize = 10.sp
+                    )
+
+                    OutlinedTextField(
+                        value = newPlaylistName,
+                        onValueChange = { newPlaylistName = it },
+                        label = { Text("Nama playlist", fontSize = 11.sp) },
+                        placeholder = {
+                            Text(
+                                "Contoh: TV Sukan & Movie",
+                                fontSize = 11.sp,
+                                color = Color(0xFF5D708A)
                             )
-                            OutlinedTextField(
-                                value = newPlaylistUrl,
-                                onValueChange = { newPlaylistUrl = it },
-                                label = { Text("URL M3U") },
-                                placeholder = {
-                                    Text("https://contoh.com/playlist.m3u")
-                                },
-                                minLines = 2
+                        },
+                        singleLine = true,
+                        textStyle = LocalTextStyle.current.copy(
+                            color = Color.White,
+                            fontSize = 12.sp
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = Accent,
+                            unfocusedBorderColor = Color(0x558B9BB3),
+                            focusedLabelColor = Accent,
+                            unfocusedLabelColor = Color(0xFF91A4C0),
+                            cursorColor = Accent
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = newPlaylistUrl,
+                        onValueChange = { newPlaylistUrl = it },
+                        label = { Text("URL M3U / Link Google Drive", fontSize = 11.sp) },
+                        placeholder = {
+                            Text(
+                                "https://drive.google.com/file/d/...",
+                                fontSize = 11.sp,
+                                color = Color(0xFF5D708A)
                             )
-                            if (playlistMessage.isNotBlank()) {
-                                Text(
-                                    playlistMessage,
-                                    color = Color(0xFFFF8585),
-                                    fontSize = 12.sp
-                                )
+                        },
+                        minLines = 2,
+                        maxLines = 3,
+                        textStyle = LocalTextStyle.current.copy(
+                            color = Color.White,
+                            fontSize = 11.sp
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = Accent,
+                            unfocusedBorderColor = Color(0x558B9BB3),
+                            focusedLabelColor = Accent,
+                            unfocusedLabelColor = Color(0xFF91A4C0),
+                            cursorColor = Accent
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (playlistMessage.isNotBlank()) {
+                        Text(
+                            playlistMessage,
+                            color = Color(0xFFFF8585),
+                            fontSize = 10.sp
+                        )
+                    }
+
+                    HorizontalDivider(color = Color(0x33FFFFFF))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(Modifier.weight(1f)) {
+                            AnimatedCcButton(
+                                text = "✕ BATAL",
+                                accentColor = Color(0xFFFF8585)
+                            ) {
+                                showAddDialog = false
                             }
                         }
-                    },
-                    confirmButton = {
-                        TextButton(onClick = { addPlaylist() }) {
-                            Text("SIMPAN")
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { showAddDialog = false }) {
-                            Text("BATAL")
+                        Box(Modifier.weight(1f)) {
+                            AnimatedCcButton(
+                                text = "✓ SIMPAN",
+                                accentColor = Color(0xFF65E6A5)
+                            ) {
+                                addPlaylist()
+                            }
                         }
                     }
+                }
+            }
+
+            // PANEL EDIT PLAYLIST TERAPUNG (GAYA PANEL CC)
+            if (editingPlaylist != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0x66000000))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            editingPlaylist = null
+                        }
                 )
+            }
+
+            AnimatedVisibility(
+                visible = editingPlaylist != null,
+                enter = fadeIn() + scaleIn(initialScale = 0.92f),
+                exit = fadeOut() + scaleOut(targetScale = 0.92f),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .imePadding()
+                    .padding(20.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 360.dp)
+                        .fillMaxWidth()
+                        .background(
+                            color = Color(0xE60A1220),
+                            shape = RoundedCornerShape(18.dp)
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = Color(0x6619C8F5),
+                            shape = RoundedCornerShape(18.dp)
+                        )
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            "EDIT PLAYLIST",
+                            color = Accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            "✕",
+                            color = Color(0xFF91A4C0),
+                            fontSize = 16.sp,
+                            modifier = Modifier
+                                .clickable { editingPlaylist = null }
+                                .padding(horizontal = 4.dp)
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = editPlaylistName,
+                        onValueChange = { editPlaylistName = it },
+                        label = { Text("Nama playlist", fontSize = 11.sp) },
+                        singleLine = true,
+                        textStyle = LocalTextStyle.current.copy(
+                            color = Color.White,
+                            fontSize = 12.sp
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = Accent,
+                            unfocusedBorderColor = Color(0x558B9BB3),
+                            focusedLabelColor = Accent,
+                            unfocusedLabelColor = Color(0xFF91A4C0),
+                            cursorColor = Accent
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (!isLocalEditing) {
+                        OutlinedTextField(
+                            value = editPlaylistUrl,
+                            onValueChange = { editPlaylistUrl = it },
+                            label = { Text("URL M3U / Link Google Drive", fontSize = 11.sp) },
+                            minLines = 2,
+                            maxLines = 3,
+                            textStyle = LocalTextStyle.current.copy(
+                                color = Color.White,
+                                fontSize = 11.sp
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White,
+                                focusedBorderColor = Accent,
+                                unfocusedBorderColor = Color(0x558B9BB3),
+                                focusedLabelColor = Accent,
+                                unfocusedLabelColor = Color(0xFF91A4C0),
+                                cursorColor = Accent
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        Text(
+                            "Sumber: Fail M3U tempatan yang dimuat naik.",
+                            color = Color(0xFF91A4C0),
+                            fontSize = 10.sp
+                        )
+                    }
+
+                    if (editPlaylistMessage.isNotBlank()) {
+                        Text(
+                            editPlaylistMessage,
+                            color = Color(0xFFFF8585),
+                            fontSize = 10.sp
+                        )
+                    }
+
+                    HorizontalDivider(color = Color(0x33FFFFFF))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(Modifier.weight(1f)) {
+                            AnimatedCcButton(
+                                text = "✕ BATAL",
+                                accentColor = Color(0xFFFF8585)
+                            ) {
+                                editingPlaylist = null
+                            }
+                        }
+                        Box(Modifier.weight(1f)) {
+                            AnimatedCcButton(
+                                text = "✓ KEMAS KINI",
+                                accentColor = Color(0xFF65E6A5)
+                            ) {
+                                saveEditedPlaylist()
+                            }
+                        }
+                    }
+                }
             }
 
             // PANEL CC / SUBTITLE TERAPUNG (TRANSPARENT + ANIMASI)
