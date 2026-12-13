@@ -56,6 +56,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -67,6 +68,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -77,6 +80,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -1830,6 +1834,9 @@ private fun ChannelLogo(
 @Composable
 private fun WebChannelView(
     url: String,
+    blockFocus: Boolean = false,
+    onOpenDrawer: () -> Unit = {},
+    onUserInteraction: () -> Unit = {},
     modifier: Modifier = Modifier,
     onWebViewCreated: (WebView) -> Unit,
     onStreamUrlDetected: (String) -> Unit,
@@ -1837,6 +1844,9 @@ private fun WebChannelView(
     onHideCustomView: () -> Unit
 ) {
     val context = LocalContext.current
+    val latestBlockFocus by rememberUpdatedState(blockFocus)
+    val latestOnOpenDrawer by rememberUpdatedState(onOpenDrawer)
+    val latestOnUserInteraction by rememberUpdatedState(onUserInteraction)
 
     AndroidView(
         modifier = modifier,
@@ -1844,6 +1854,26 @@ private fun WebChannelView(
             WebView(viewContext).apply {
                 keepScreenOn = true
                 onWebViewCreated(this)
+
+                setOnKeyListener { _, keyCode, event ->
+                    if (event.action == android.view.KeyEvent.ACTION_DOWN && !latestBlockFocus) {
+                        when (keyCode) {
+                            android.view.KeyEvent.KEYCODE_DPAD_LEFT,
+                            android.view.KeyEvent.KEYCODE_MENU -> {
+                                latestOnOpenDrawer()
+                                true
+                            }
+                            android.view.KeyEvent.KEYCODE_DPAD_CENTER,
+                            android.view.KeyEvent.KEYCODE_ENTER -> {
+                                latestOnUserInteraction()
+                                false
+                            }
+                            else -> false
+                        }
+                    } else {
+                        false
+                    }
+                }
 
                 settings.apply {
                     javaScriptEnabled = true
@@ -1926,6 +1956,19 @@ private fun WebChannelView(
         update = { view ->
             view.keepScreenOn = true
             onWebViewCreated(view)
+
+            // Halang WebView daripada mencuri fokus D-Pad / mouse apabila menu terbuka
+            if (blockFocus) {
+                view.clearFocus()
+                view.isFocusable = false
+                view.isFocusableInTouchMode = false
+                view.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            } else {
+                view.isFocusable = true
+                view.isFocusableInTouchMode = true
+                view.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+            }
+
             if (view.tag != url) {
                 view.tag = url
                 view.loadUrl(url)
@@ -2055,6 +2098,12 @@ fun MyLiveTV() {
     var exportingPlaylist by remember { mutableStateOf(false) }
     var pendingExportContent by remember { mutableStateOf("") }
     var pendingExportFileName by remember { mutableStateOf("MyLiveTV_Playlist.m3u") }
+
+    val hasModalOpen = channelToAddTo != null ||
+        showCreateFolderDialog || editingFolder != null ||
+        showExportDialog || channelToDelete != null ||
+        showAddDialog || editingPlaylist != null ||
+        showSubtitleDialog
 
     val validFolderIds = remember(folders) { folders.map { it.id }.toSet() }
     val ungroupedPlaylists = remember(playlists, validFolderIds) {
@@ -2988,21 +3037,28 @@ fun MyLiveTV() {
 
     // Komponen Pemain Video
     @Composable
-    fun VideoPlayerSurface(modifier: Modifier) {
+    fun VideoPlayerSurface(
+        modifier: Modifier,
+        blockPlayerFocus: Boolean = false
+    ) {
+        val latestBlockPlayerFocus by rememberUpdatedState(blockPlayerFocus)
+
         Box(
             modifier = modifier
                 .background(Color.Black)
-                .pointerInput(Unit) {
+                .pointerInput(blockPlayerFocus) {
                     awaitEachGesture {
                         awaitFirstDown(
                             requireUnconsumed = false,
                             pass = PointerEventPass.Initial
                         )
-                        showOverlayControls = true
+                        if (!blockPlayerFocus) {
+                            showOverlayControls = true
+                        }
                     }
                 }
                 .onPreviewKeyEvent { event ->
-                    if (event.type == KeyEventType.KeyDown && !showDrawer) {
+                    if (event.type == KeyEventType.KeyDown && !showDrawer && !blockPlayerFocus) {
                         when (event.key) {
                             Key.DirectionLeft, Key.Menu -> {
                                 showDrawer = true
@@ -3023,6 +3079,14 @@ fun MyLiveTV() {
                 if (webPageUrl.isNotBlank()) {
                     WebChannelView(
                         url = webPageUrl,
+                        blockFocus = blockPlayerFocus,
+                        onOpenDrawer = {
+                            showDrawer = true
+                            showOverlayControls = true
+                        },
+                        onUserInteraction = {
+                            showOverlayControls = true
+                        },
                         modifier = Modifier.fillMaxSize(),
                         onWebViewCreated = { webViewRef = it },
                         onStreamUrlDetected = { detectedStreamUrl = it },
@@ -3040,12 +3104,49 @@ fun MyLiveTV() {
                             PlayerView(it).apply {
                                 keepScreenOn = true
                                 player = exoPlayer
-                                useController = true
+                                useController = !blockPlayerFocus
+
+                                setOnKeyListener { _, keyCode, event ->
+                                    if (event.action == android.view.KeyEvent.ACTION_DOWN &&
+                                        !latestBlockPlayerFocus
+                                    ) {
+                                        when (keyCode) {
+                                            android.view.KeyEvent.KEYCODE_DPAD_LEFT,
+                                            android.view.KeyEvent.KEYCODE_MENU -> {
+                                                showDrawer = true
+                                                showOverlayControls = true
+                                                true
+                                            }
+                                            android.view.KeyEvent.KEYCODE_DPAD_CENTER,
+                                            android.view.KeyEvent.KEYCODE_ENTER -> {
+                                                showOverlayControls = true
+                                                false
+                                            }
+                                            else -> false
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                }
                             }
                         },
-                        update = {
-                            it.keepScreenOn = true
-                            it.player = exoPlayer
+                        update = { view ->
+                            view.keepScreenOn = true
+                            view.player = exoPlayer
+
+                            // Halang PlayerView daripada mencuri fokus D-Pad / mouse apabila menu terbuka
+                            view.useController = !blockPlayerFocus
+                            if (blockPlayerFocus) {
+                                view.hideController()
+                                view.clearFocus()
+                                view.isFocusable = false
+                                view.isFocusableInTouchMode = false
+                                view.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                            } else {
+                                view.isFocusable = true
+                                view.isFocusableInTouchMode = false
+                                view.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+                            }
                         }
                     )
                 }
@@ -3173,6 +3274,7 @@ fun MyLiveTV() {
                     if (active) Accent else Color(0x22FFFFFF),
                     RoundedCornerShape(12.dp)
                 )
+                .focusable()
                 .clickable { selectPlaylist(source) }
                 .padding(10.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -3268,7 +3370,48 @@ fun MyLiveTV() {
         var settingFocused by remember { mutableStateOf(false) }
         var closeDrawerFocused by remember { mutableStateOf(false) }
 
-        Column(modifier = modifier) {
+        val channelListState = rememberLazyListState()
+        val settingsScrollState = rememberScrollState()
+        val tvTabFocusRequester = remember { FocusRequester() }
+        val activeChannelFocusRequester = remember { FocusRequester() }
+
+        val activeChannelIndex = remember(filteredChannels, currentChannel) {
+            val cur = currentChannel ?: return@remember -1
+            filteredChannels.indexOfFirst { isSameChannel(it, cur) }
+        }
+        val targetFocusIndex = if (activeChannelIndex >= 0) activeChannelIndex else 0
+
+        // Pulangkan fokus D-Pad & scroll ke saluran aktif setiap kali menu dibuka semula di Android TV
+        LaunchedEffect(showDrawer, isOverlayDrawer, hasModalOpen) {
+            if (isOverlayDrawer && showDrawer && !hasModalOpen) {
+                if (!showPlaylistMenu && filteredChannels.isNotEmpty()) {
+                    runCatching {
+                        channelListState.scrollToItem(targetFocusIndex)
+                    }
+                    delay(80)
+                    val focusedChannel = runCatching {
+                        activeChannelFocusRequester.requestFocus()
+                        true
+                    }.getOrDefault(false)
+                    if (!focusedChannel) {
+                        runCatching { tvTabFocusRequester.requestFocus() }
+                    }
+                } else {
+                    delay(80)
+                    runCatching { tvTabFocusRequester.requestFocus() }
+                }
+            }
+        }
+
+        Column(
+            modifier = modifier
+                .pointerInput(Unit) {
+                    // Sekat klik/sentuhan daripada tembus ke pemain video di lapisan belakang
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                    }
+                }
+        ) {
             // BAR NAVIGASI: [✕] -> TV -> SKIP -> REFRESH -> SUSUN HEADER (⇄) -> SEARCH -> SETTING
             Row(
                 modifier = Modifier
@@ -3322,6 +3465,7 @@ fun MyLiveTV() {
                             color = if (tvFocused || !showPlaylistMenu) Accent else Color(0x44FFFFFF),
                             shape = RoundedCornerShape(10.dp)
                         )
+                        .focusRequester(tvTabFocusRequester)
                         .onFocusChanged { tvFocused = it.isFocused }
                         .focusable()
                         .clickable {
@@ -3947,12 +4091,30 @@ fun MyLiveTV() {
 
                 Spacer(Modifier.height(8.dp))
 
-                // Senarai Saluran
+                // Senarai Saluran (Sokong D-Pad TV + Roda Skrol Tetikus)
                 LazyColumn(
+                    state = channelListState,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .focusGroup(),
+                        .focusGroup()
+                        .pointerInput(channelListState) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Final)
+                                    if (event.type == PointerEventType.Scroll) {
+                                        val change = event.changes.firstOrNull()
+                                        if (change != null && !change.isConsumed) {
+                                            val deltaY = change.scrollDelta.y
+                                            if (deltaY != 0f) {
+                                                channelListState.dispatchRawDelta(deltaY * 72f)
+                                                change.consume()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
@@ -3990,7 +4152,7 @@ fun MyLiveTV() {
                             }
                             "$baseKey#$dupCount"
                         }
-                    ) { _, channel ->
+                    ) { idx, channel ->
                         val selected = currentChannel?.name == channel.name
                         val isFav = favoriteChannels.any { isSameChannel(it, channel) }
                         val savedInFolderCount = folders.count { f ->
@@ -4008,8 +4170,14 @@ fun MyLiveTV() {
                             mutableStateOf(false)
                         }
 
+                        val rowFocusModifier = if (idx == targetFocusIndex) {
+                            Modifier.focusRequester(activeChannelFocusRequester)
+                        } else {
+                            Modifier
+                        }
+
                         Row(
-                            modifier = Modifier
+                            modifier = rowFocusModifier
                                 .fillMaxWidth()
                                 .background(
                                     when {
@@ -4162,7 +4330,24 @@ fun MyLiveTV() {
                         .weight(1f)
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp)
-                        .verticalScroll(rememberScrollState()),
+                        .pointerInput(settingsScrollState) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Final)
+                                    if (event.type == PointerEventType.Scroll) {
+                                        val change = event.changes.firstOrNull()
+                                        if (change != null && !change.isConsumed) {
+                                            val deltaY = change.scrollDelta.y
+                                            if (deltaY != 0f) {
+                                                settingsScrollState.dispatchRawDelta(deltaY * 72f)
+                                                change.consume()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .verticalScroll(settingsScrollState),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     // Kad Favorite
@@ -4178,6 +4363,7 @@ fun MyLiveTV() {
                                 if (showFavorites) FavoriteGold else FavoriteGold.copy(alpha = 0.35f),
                                 RoundedCornerShape(12.dp)
                             )
+                            .focusable()
                             .clickable {
                                 showFavorites = true
                                 saveShowFavorites(context, true)
@@ -4236,6 +4422,7 @@ fun MyLiveTV() {
                                     .fillMaxWidth()
                                     .background(Color(0xFF1B1836), RoundedCornerShape(12.dp))
                                     .border(1.dp, FolderPurple.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                    .focusable()
                                     .clickable {
                                         expandedFolderIds = if (isExpanded) {
                                             expandedFolderIds - folder.id
@@ -4321,6 +4508,7 @@ fun MyLiveTV() {
                                         .padding(start = 12.dp)
                                         .background(Color(0xFF281F4D), RoundedCornerShape(10.dp))
                                         .border(1.dp, FolderPurple.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                                        .focusable()
                                         .clickable { openFolderChannels(folder) }
                                         .padding(horizontal = 10.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -4482,7 +4670,10 @@ fun MyLiveTV() {
                             .fillMaxWidth()
                             .aspectRatio(16f / 9f)
                     ) {
-                        VideoPlayerSurface(Modifier.fillMaxSize())
+                        VideoPlayerSurface(
+                            modifier = Modifier.fillMaxSize(),
+                            blockPlayerFocus = hasModalOpen
+                        )
 
                         if (currentChannel != null) {
                             Row(
@@ -4512,7 +4703,10 @@ fun MyLiveTV() {
                 }
             } else {
                 Box(Modifier.fillMaxSize()) {
-                    VideoPlayerSurface(Modifier.fillMaxSize())
+                    VideoPlayerSurface(
+                        modifier = Modifier.fillMaxSize(),
+                        blockPlayerFocus = showDrawer || hasModalOpen
+                    )
 
                     AnimatedVisibility(
                         visible = showOverlayControls || showDrawer || currentChannel == null,
@@ -4583,7 +4777,7 @@ fun MyLiveTV() {
                             isOverlayDrawer = true,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color(0xD90A1220))
+                                .background(Color(0xE60A1220))
                                 .border(1.dp, Color(0x3319C8F5))
                                 .statusBarsPadding()
                                 .navigationBarsPadding()
