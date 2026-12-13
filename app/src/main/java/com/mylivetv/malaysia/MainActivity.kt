@@ -230,7 +230,7 @@ private fun parseM3U(content: String): List<Channel> {
     var userAgent = ""
     var referrer = ""
     var drmType = ""
-    var hasLicenseKey = false
+    var hasLicenseKey = ""
 
     content.lineSequence().forEach { raw ->
         val line = raw.trim()
