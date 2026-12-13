@@ -96,11 +96,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.ParserException
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
@@ -110,7 +113,6 @@ import androidx.media3.exoplayer.drm.FrameworkMediaDrm
 import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
-import androidx.media3.ui.TrackSelectionDialogBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -123,6 +125,7 @@ import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLDecoder
+import java.util.Locale
 
 private const val PLAYLIST_URL =
     "https://raw.githubusercontent.com/ntuser88/my-live-tv/main/playlist.m3u"
@@ -183,6 +186,13 @@ private data class StreamProbeResult(
     val bodyPreview: String,
     val isHtml: Boolean,
     val isJson: Boolean
+)
+
+private data class SubtitleTrackOption(
+    val id: String,
+    val label: String,
+    val group: androidx.media3.common.TrackGroup,
+    val trackIndex: Int
 )
 
 private val defaultChannels = listOf(
@@ -330,7 +340,6 @@ private fun detectChannelCategory(
     }
 }
 
-// PENUKAR PAUTAN GOOGLE DRIVE KEPADA DIRECT DOWNLOAD
 private fun normalizePlaylistUrl(rawUrl: String): String {
     val trimmed = rawUrl.trim()
     if (trimmed.startsWith("local://")) return trimmed
@@ -370,6 +379,24 @@ private fun getFileNameFromUri(context: Context, uri: Uri): String {
         ?: "Playlist Tempatan"
 }
 
+private fun getRawFileNameFromUri(context: Context, uri: Uri): String {
+    if (uri.scheme == "content") {
+        try {
+            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        val name = cursor.getString(idx)
+                        if (!name.isNullOrBlank()) return name
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+    return uri.lastPathSegment?.substringAfterLast('/') ?: ""
+}
+
 private fun sanitizeExportFileName(rawName: String): String {
     val cleaned = rawName.trim()
         .replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
@@ -379,7 +406,6 @@ private fun sanitizeExportFileName(rawName: String): String {
     return if (cleaned.endsWith(".m3u", ignoreCase = true)) cleaned else "$cleaned.m3u"
 }
 
-// PENJANA FAIL M3U UNTUK EXPORT (TERMASUK FAVORITE, FOLDER, COOKIE, AUTH & DRM)
 private fun buildM3UContent(channels: List<Channel>): String {
     val sb = StringBuilder("#EXTM3U\n")
 
@@ -487,7 +513,6 @@ private fun applyHeaderPair(
     }
 }
 
-// PARSER M3U + SOKONGAN COOKIE, AUTHORIZATION, EXTHTTP, DRM & NOMBOR SALURAN
 private fun parseM3U(content: String): List<Channel> {
     val result = mutableListOf<Channel>()
 
@@ -890,11 +915,50 @@ private fun buildChannelRequestHeaders(channel: Channel): Map<String, String> {
     return headers
 }
 
+private fun resolveSubtitleMimeType(uri: Uri, rawHint: String = ""): String {
+    val combined = "${uri.path.orEmpty()} $rawHint".lowercase()
+    return when {
+        combined.contains(".srt") || combined.contains("subrip") ->
+            MimeTypes.APPLICATION_SUBRIP
+        combined.contains(".vtt") || combined.contains("webvtt") ->
+            MimeTypes.TEXT_VTT
+        combined.contains(".ass") || combined.contains(".ssa") ->
+            MimeTypes.TEXT_SSA
+        else -> MimeTypes.TEXT_VTT
+    }
+}
+
+private fun formatSubtitleFormatLabel(format: Format, fallbackIndex: Int): String {
+    val parts = mutableListOf<String>()
+    if (!format.label.isNullOrBlank()) {
+        parts.add(format.label!!.trim())
+    }
+    if (!format.language.isNullOrBlank() && format.language != "und") {
+        val locale = Locale.forLanguageTag(format.language!!.replace('_', '-'))
+        val displayLang = locale.displayLanguage.takeIf {
+            it.isNotBlank() && !it.equals(format.language, ignoreCase = true)
+        }
+        val langText = if (displayLang != null) {
+            "$displayLang (${format.language})"
+        } else {
+            format.language!!
+        }
+        if (parts.none { it.equals(langText, ignoreCase = true) }) {
+            parts.add(langText)
+        }
+    }
+    if (parts.isEmpty()) {
+        parts.add("Bahasa ${fallbackIndex + 1}")
+    }
+    return parts.joinToString(" • ")
+}
+
 @OptIn(UnstableApi::class)
 private fun createChannelMediaSource(
     context: Context,
     channel: Channel,
-    subtitleUrl: String = "",
+    subtitleUri: Uri? = null,
+    subtitleMimeHint: String = "",
     forcedMimeType: String? = null
 ): androidx.media3.exoplayer.source.MediaSource {
 
@@ -968,25 +1032,13 @@ private fun createChannelMediaSource(
                 setDrmConfiguration(drmConfig)
             }
 
-            if (subtitleUrl.isNotBlank()) {
-                val cleanUrl = subtitleUrl.substringBefore("?")
-                    .lowercase()
-
-                val subtitleMime = when {
-                    cleanUrl.endsWith(".srt") ->
-                        MimeTypes.APPLICATION_SUBRIP
-
-                    cleanUrl.endsWith(".vtt") ->
-                        MimeTypes.TEXT_VTT
-
-                    else -> MimeTypes.TEXT_VTT
-                }
-
+            if (subtitleUri != null) {
+                val subtitleMime = resolveSubtitleMimeType(subtitleUri, subtitleMimeHint)
+                val label = getFileNameFromUri(context, subtitleUri).ifBlank { "Subtitle" }
                 val subtitle = MediaItem.SubtitleConfiguration
-                    .Builder(Uri.parse(subtitleUrl))
+                    .Builder(subtitleUri)
                     .setMimeType(subtitleMime)
-                    .setLanguage("ms")
-                    .setLabel("Subtitle")
+                    .setLabel(label)
                     .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
                     .build()
 
@@ -1225,7 +1277,6 @@ private fun channelLogoUrl(name: String): String {
     return "https://drive.google.com/uc?export=download&id=$id"
 }
 
-// SIMPAN & BACA SUSUNAN HEADER TAB (FAVORITE, FOLDER, PLAYLIST UTAMA, DLL.)
 private fun saveHeaderTabOrder(context: Context, order: List<String>) {
     val array = JSONArray()
     order.forEach { array.put(it) }
@@ -1272,7 +1323,6 @@ private fun syncHeaderTabOrder(
     return synced
 }
 
-// SIMPAN & BACA FOLDER, SALURAN FOLDER, PLAYLIST, FAVORITE & SALURAN DIPADAM
 private fun isSameChannel(a: Channel, b: Channel): Boolean {
     return a.name.equals(b.name, ignoreCase = true) &&
         a.url == b.url &&
@@ -1653,7 +1703,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Matikan auto-lock skrin telefon semasa menggunakan aplikasi MY LIVE TV
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContent { MyLiveTV() }
     }
@@ -2021,7 +2070,6 @@ private fun WebChannelView(
             view.keepScreenOn = true
             onWebViewCreated(view)
 
-            // Halang WebView daripada mencuri fokus D-Pad / mouse apabila menu terbuka
             if (blockFocus) {
                 view.clearFocus()
                 view.isFocusable = false
@@ -2041,6 +2089,7 @@ private fun WebChannelView(
     )
 }
 
+@OptIn(UnstableApi::class)
 @Composable
 fun MyLiveTV() {
     val context = LocalContext.current
@@ -2085,7 +2134,6 @@ fun MyLiveTV() {
         mutableStateOf(readShowFavorites(context))
     }
 
-    // STATE URUTAN HEADER TAB (FAVORITE, FOLDER, PLAYLIST UTAMA, DLL.)
     var headerTabOrder by remember {
         mutableStateOf(readHeaderTabOrder(context))
     }
@@ -2103,7 +2151,6 @@ fun MyLiveTV() {
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var detectedStreamUrl by remember { mutableStateOf("") }
 
-    // STATE PENANDA ERROR & AUTO-SKIP SALURAN ERROR
     var channelErrors by remember {
         mutableStateOf(emptyMap<String, String>())
     }
@@ -2116,10 +2163,44 @@ fun MyLiveTV() {
     // STATE SUBTITLE / CAPTIONS
     var showSubtitleDialog by remember { mutableStateOf(false) }
     var newSubtitleUrl by remember { mutableStateOf("") }
-    var subtitleUrl by remember { mutableStateOf("") }
+    var activeSubtitleUri by remember { mutableStateOf<Uri?>(null) }
+    var activeSubtitleMimeHint by remember { mutableStateOf("") }
     var subtitleMessage by remember { mutableStateOf("") }
+    var availableSubtitleTracks by remember { mutableStateOf(emptyList<SubtitleTrackOption>()) }
+    var selectedSubtitleTrackId by remember { mutableStateOf("") }
+    var subtitleDisabled by remember { mutableStateOf(false) }
 
-    // STATE NAVIGASI ADAPTIF & CARIAN 2 MOD (NAVIGASI vs MENAIP)
+    fun refreshSubtitleTracks(tracks: Tracks) {
+        val options = mutableListOf<SubtitleTrackOption>()
+        var currentSelectedId = ""
+        val disabled = exoPlayer.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+        subtitleDisabled = disabled
+
+        tracks.groups.forEachIndexed { groupIdx, group ->
+            if (group.type == C.TRACK_TYPE_TEXT) {
+                for (trackIdx in 0 until group.length) {
+                    val format = group.getTrackFormat(trackIdx)
+                    val trackId = "text_${groupIdx}_${trackIdx}_${format.id.orEmpty()}"
+                    val label = formatSubtitleFormatLabel(format, options.size)
+                    options.add(
+                        SubtitleTrackOption(
+                            id = trackId,
+                            label = label,
+                            group = group.mediaTrackGroup,
+                            trackIndex = trackIdx
+                        )
+                    )
+                    if (!disabled && group.isTrackSelected(trackIdx)) {
+                        currentSelectedId = trackId
+                    }
+                }
+            }
+        }
+
+        availableSubtitleTracks = options
+        selectedSubtitleTrackId = if (disabled) "" else currentSelectedId
+    }
+
     var showPlaylistMenu by remember {
         mutableStateOf(readShowPlaylistMenu(context))
     }
@@ -2131,19 +2212,15 @@ fun MyLiveTV() {
     var searchQuery by remember { mutableStateOf("") }
     var isSearchTypingMode by remember { mutableStateOf(false) }
 
-    // STATE DIALOG PENGESAHAN KELUAR APLIKASI (YA / TIDAK)
     var showExitDialog by remember { mutableStateOf(false) }
 
-    // STATE INPUT NOMBOR REMOTE TV (CONTOH: TAIP 3 -> NAVIGASI KE SALURAN NO. 3)
     var numberDialBuffer by remember { mutableStateOf("") }
     var pendingNumberNavChannel by remember { mutableStateOf<Channel?>(null) }
 
-    // STATE ADD TO (FAVORITE / FOLDER) UNTUK SALURAN TV
     var channelToAddTo by remember { mutableStateOf<Channel?>(null) }
     var quickFolderInput by remember { mutableStateOf("") }
     var showQuickFolderField by remember { mutableStateOf(false) }
 
-    // STATE FOLDER, TAMBAH, EDIT, EXPORT PLAYLIST & PENGESAHAN PADAM SALURAN
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
     var folderMessage by remember { mutableStateOf("") }
@@ -2197,7 +2274,6 @@ fun MyLiveTV() {
         syncHeaderTabOrder(headerTabOrder, folders, ungroupedPlaylists)
     }
 
-    // FUNGSI ALIH URUTAN HEADER TAB (KIRI <-> KANAN)
     fun moveHeaderTab(fromIndex: Int, toIndex: Int) {
         if (fromIndex !in syncedHeaderTabs.indices ||
             toIndex !in syncedHeaderTabs.indices ||
@@ -2217,7 +2293,6 @@ fun MyLiveTV() {
         }
     }
 
-    // Pastikan folder playlist aktif terbuka secara automatik
     LaunchedEffect(activePlaylist.folderId) {
         if (activePlaylist.folderId.isNotBlank()) {
             expandedFolderIds = expandedFolderIds + activePlaylist.folderId
@@ -2355,6 +2430,10 @@ fun MyLiveTV() {
 
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
+            override fun onTracksChanged(tracks: Tracks) {
+                refreshSubtitleTracks(tracks)
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 val ch = currentChannel
 
@@ -2374,7 +2453,8 @@ fun MyLiveTV() {
                             val hlsSource = createChannelMediaSource(
                                 context = context,
                                 channel = ch,
-                                subtitleUrl = subtitleUrl,
+                                subtitleUri = activeSubtitleUri,
+                                subtitleMimeHint = activeSubtitleMimeHint,
                                 forcedMimeType = MimeTypes.APPLICATION_M3U8
                             )
                             exoPlayer.stop()
@@ -2408,6 +2488,7 @@ fun MyLiveTV() {
                     errorDiagnosticDetail = ""
                 }
                 if (state == Player.STATE_READY) {
+                    refreshSubtitleTracks(exoPlayer.currentTracks)
                     consecutiveSkipCount = 0
                     currentChannel?.let { ch ->
                         val key = channelDeleteKey(ch)
@@ -2438,9 +2519,13 @@ fun MyLiveTV() {
         currentChannel = null
         hasRetriedHls = false
         detectedStreamUrl = ""
-        subtitleUrl = ""
+        activeSubtitleUri = null
+        activeSubtitleMimeHint = ""
         newSubtitleUrl = ""
         subtitleMessage = ""
+        availableSubtitleTracks = emptyList()
+        selectedSubtitleTrackId = ""
+        subtitleDisabled = false
     }
 
     fun exitApplication() {
@@ -2449,7 +2534,6 @@ fun MyLiveTV() {
         mainActivity?.finishAffinity() ?: mainActivity?.finish()
     }
 
-    // SIMPAN FAIL M3U YANG DIEKSPORT
     val exportFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("*/*")
     ) { uri: Uri? ->
@@ -2557,9 +2641,13 @@ fun MyLiveTV() {
         errorMessage = ""
         errorDiagnosticDetail = ""
         detectedStreamUrl = ""
-        subtitleUrl = ""
+        activeSubtitleUri = null
+        activeSubtitleMimeHint = ""
         newSubtitleUrl = ""
         subtitleMessage = ""
+        availableSubtitleTracks = emptyList()
+        selectedSubtitleTrackId = ""
+        subtitleDisabled = false
 
         saveLastChannelName(context, channel.name)
         if (closeDrawerAfter) {
@@ -2700,7 +2788,6 @@ fun MyLiveTV() {
             closePlayer()
         }
 
-        // Kekalkan fokus & skrol pada saluran sebelum yang dipadam atau saluran terakhir yang tinggal
         pendingPostDeleteFocusIndex = if (remainingCount > 0 && deletedIdx >= 0) {
             (deletedIdx - 1).coerceIn(0, remainingCount - 1)
         } else {
@@ -2710,16 +2797,13 @@ fun MyLiveTV() {
         channelToDeleteIndex = -1
     }
 
-    // CARI SALURAN MENGIKUT NOMBOR YANG DITAIP PADA REMOTE TV
     fun resolveChannelByNumber(targetNum: Int): Channel? {
         if (targetNum <= 0) return null
 
-        // 1. Semak nombor khusus pada saluran (tvg-chno atau nombor awal nama)
         val explicitMatch = filteredChannels.firstOrNull { it.channelNumber == targetNum }
             ?: activeChannelList.firstOrNull { it.channelNumber == targetNum }
         if (explicitMatch != null) return explicitMatch
 
-        // 2. Semak mengikut nombor urutan yang dipaparkan pada senarai saluran (1..N)
         if (targetNum in 1..filteredChannels.size) {
             return filteredChannels[targetNum - 1]
         }
@@ -2727,7 +2811,6 @@ fun MyLiveTV() {
             return activeChannelList[targetNum - 1]
         }
 
-        // 3. Sandaran: nama saluran berakhir dengan nombor tersebut (cth: TV9)
         return filteredChannels.firstOrNull {
             Regex("""\b0*$targetNum$""").containsMatchIn(it.name.trim())
         } ?: activeChannelList.firstOrNull {
@@ -2735,7 +2818,6 @@ fun MyLiveTV() {
         }
     }
 
-    // NAVIGASI PENUH KE SALURAN MENGIKUT NOMBOR (BEKERJA KETIKA MENU TERBUKA ATAU TERTUTUP)
     fun navigateToChannelByNumber(targetNum: Int): Boolean {
         val matched = resolveChannelByNumber(targetNum) ?: return false
 
@@ -2910,7 +2992,6 @@ fun MyLiveTV() {
         saveLastCategory(context, "Semua")
     }
 
-    // FUNGSI URUS FOLDER (CIPTA, EDIT, PADAM)
     fun createFolder() {
         val name = newFolderName.trim()
         if (name.isBlank()) {
@@ -2987,7 +3068,6 @@ fun MyLiveTV() {
         toastMessage = "✓ Folder \"${folder.name}\" dipadam."
     }
 
-    // PEMILIH FAIL M3U TEMPATAN (UPLOAD PLAYLIST)
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -3042,6 +3122,72 @@ fun MyLiveTV() {
                 errorDiagnosticDetail = buildErrorDiagnosticReport(null, errorMessage)
             }
         }
+    }
+
+    fun applySubtitleUri(uri: Uri, mimeHint: String = "", closeDialogOnSuccess: Boolean = false) {
+        val channel = currentChannel
+        if (channel == null || channel.url.isBlank()) {
+            subtitleMessage = "Sari kata hanya untuk saluran ExoPlayer."
+            return
+        }
+
+        val combinedHint = "${uri.path.orEmpty()} ${getRawFileNameFromUri(context, uri)} $mimeHint".lowercase()
+        val isSupportedExtension = combinedHint.contains(".srt") ||
+            combinedHint.contains(".vtt") ||
+            combinedHint.contains(".ass") ||
+            combinedHint.contains(".ssa") ||
+            uri.scheme == "content" ||
+            uri.scheme == "file"
+
+        if (!isSupportedExtension) {
+            subtitleMessage = "Gunakan pautan atau fail .srt / .vtt."
+            return
+        }
+
+        try {
+            val source = createChannelMediaSource(
+                context = context,
+                channel = channel,
+                subtitleUri = uri,
+                subtitleMimeHint = combinedHint
+            )
+            exoPlayer.trackSelectionParameters =
+                exoPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                    .build()
+            exoPlayer.pause()
+            exoPlayer.setMediaSource(source)
+            exoPlayer.prepare()
+            exoPlayer.play()
+            activeSubtitleUri = uri
+            activeSubtitleMimeHint = combinedHint
+            subtitleDisabled = false
+            subtitleMessage = ""
+            toastMessage = "✓ Sari kata dimuatkan."
+            if (closeDialogOnSuccess) {
+                showSubtitleDialog = false
+            }
+        } catch (e: Exception) {
+            subtitleMessage = "Gagal memuatkan sari kata: ${e.message}"
+        }
+    }
+
+    // UPLOAD FAIL SARI KATA (.SRT / .VTT) — DIALOG CC TUTUP SELEPAS SELESAI UPLOAD
+    val subtitleFilePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        try {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        } catch (_: Exception) {
+        }
+        val rawName = getRawFileNameFromUri(context, uri)
+        applySubtitleUri(uri = uri, mimeHint = rawName, closeDialogOnSuccess = true)
     }
 
     fun addPlaylist() {
@@ -3156,13 +3302,15 @@ fun MyLiveTV() {
         refreshPlaylist(activePlaylist, restoreLastChannel = true)
     }
 
-    // KAWALAN SUBTITLE
+    // KAWALAN SUBTITLE — AUTO, OFF, BAHASA YANG ADA (TUTUP DIALOG) & INPUT URL / UPLOAD (TUTUP SELEPAS SELESAI)
     fun subtitleOff() {
         exoPlayer.trackSelectionParameters =
             exoPlayer.trackSelectionParameters
                 .buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                 .build()
+        subtitleDisabled = true
+        selectedSubtitleTrackId = ""
         toastMessage = "Sari kata dimatikan."
         showSubtitleDialog = false
     }
@@ -3172,35 +3320,30 @@ fun MyLiveTV() {
             exoPlayer.trackSelectionParameters
                 .buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
                 .build()
+        subtitleDisabled = false
         toastMessage = "Sari kata automatik diaktifkan."
         showSubtitleDialog = false
     }
 
-    fun chooseSubtitleTrack() {
-        try {
-            TrackSelectionDialogBuilder(
-                context,
-                "Pilih Sari Kata",
-                exoPlayer,
-                C.TRACK_TYPE_TEXT
-            )
-                .setShowDisableOption(true)
+    fun selectSubtitleTrack(option: SubtitleTrackOption) {
+        exoPlayer.trackSelectionParameters =
+            exoPlayer.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .setOverrideForType(
+                    TrackSelectionOverride(option.group, listOf(option.trackIndex))
+                )
                 .build()
-                .show()
-        } catch (_: Exception) {
-            subtitleMessage = "Tiada trek sari kata tersedia."
-        }
+        subtitleDisabled = false
+        selectedSubtitleTrackId = option.id
+        toastMessage = "✓ Sari kata: ${option.label}"
+        showSubtitleDialog = false
     }
 
     fun applyExternalSubtitle() {
         val url = newSubtitleUrl.trim()
-        val channel = currentChannel
-
-        if (channel == null || channel.url.isBlank()) {
-            subtitleMessage = "Sari kata URL hanya untuk saluran ExoPlayer."
-            return
-        }
         if (!url.startsWith("https://", true) && !url.startsWith("http://", true)) {
             subtitleMessage = "URL sari kata tidak sah."
             return
@@ -3210,22 +3353,13 @@ fun MyLiveTV() {
             subtitleMessage = "Gunakan pautan fail .srt atau .vtt."
             return
         }
-
-        try {
-            val source = createChannelMediaSource(context, channel, url)
-            exoPlayer.pause()
-            exoPlayer.setMediaSource(source)
-            exoPlayer.prepare()
-            exoPlayer.play()
-            subtitleUrl = url
-            toastMessage = "Sari kata dimuatkan."
-            showSubtitleDialog = false
-        } catch (e: Exception) {
-            subtitleMessage = "Gagal memuatkan sari kata: ${e.message}"
-        }
+        applySubtitleUri(
+            uri = Uri.parse(url),
+            mimeHint = extension,
+            closeDialogOnSuccess = true
+        )
     }
 
-    // Komponen Pemain Video
     @Composable
     fun VideoPlayerSurface(
         modifier: Modifier,
@@ -3332,7 +3466,6 @@ fun MyLiveTV() {
                             view.keepScreenOn = true
                             view.player = exoPlayer
 
-                            // Halang PlayerView daripada mencuri fokus D-Pad / mouse apabila menu terbuka
                             view.useController = !blockPlayerFocus
                             if (blockPlayerFocus) {
                                 view.hideController()
@@ -3374,7 +3507,6 @@ fun MyLiveTV() {
                 )
             }
 
-            // PAPARAN KOD RALAT + BUTANG COPY & TUTUP
             if (errorMessage.isNotBlank()) {
                 var copyFocused by remember { mutableStateOf(false) }
                 var closeErrFocused by remember { mutableStateOf(false) }
@@ -3453,7 +3585,6 @@ fun MyLiveTV() {
         }
     }
 
-    // Kad Playlist dalam Menu Setting (Urus Folder & Playlist)
     @Composable
     fun PlaylistManageCard(source: PlaylistSource, insideFolder: Boolean = false) {
         val active = !showFavorites && activeFolderId == null && activePlaylist.id == source.id
@@ -3504,7 +3635,6 @@ fun MyLiveTV() {
 
             Spacer(Modifier.width(8.dp))
 
-            // Butang Export Playlist (.m3u)
             Box(
                 modifier = Modifier
                     .background(Color(0xFF0E3D36), RoundedCornerShape(6.dp))
@@ -3518,7 +3648,6 @@ fun MyLiveTV() {
 
             Spacer(Modifier.width(6.dp))
 
-            // Butang Edit / Pindah Folder Playlist
             Box(
                 modifier = Modifier
                     .background(Color(0xFF1E2E47), RoundedCornerShape(6.dp))
@@ -3539,7 +3668,6 @@ fun MyLiveTV() {
             if (!source.isMain) {
                 Spacer(Modifier.width(6.dp))
 
-                // Butang Padam Playlist
                 Box(
                     modifier = Modifier
                         .background(Color(0xFF331820), RoundedCornerShape(6.dp))
@@ -3554,7 +3682,6 @@ fun MyLiveTV() {
         }
     }
 
-    // Komponen Senarai Saluran, Folder, Playlist, Favorite & Carian
     @Composable
     fun ChannelAndPlaylistPanel(
         isOverlayDrawer: Boolean,
@@ -3580,7 +3707,6 @@ fun MyLiveTV() {
         val searchInputFocusRequester = remember { FocusRequester() }
         var wasSearchTypingMode by remember { mutableStateOf(false) }
 
-        // Kawal pertukaran antara Mod Navigasi Butang Search dan Mod Menaip + Papan Kekunci
         LaunchedEffect(isSearchTypingMode) {
             if (isSearchTypingMode) {
                 wasSearchTypingMode = true
@@ -3601,7 +3727,6 @@ fun MyLiveTV() {
         }
         val targetFocusIndex = if (activeChannelIndex >= 0) activeChannelIndex else 0
 
-        // Segerakan skrol senarai apabila navigasi saluran melalui nombor berlaku semasa menu terbuka atau tertutup
         LaunchedEffect(pendingNumberNavChannel, filteredChannels, showPlaylistMenu, hasModalOpen) {
             val navTarget = pendingNumberNavChannel ?: return@LaunchedEffect
             if (hasModalOpen || showPlaylistMenu) return@LaunchedEffect
@@ -3616,7 +3741,6 @@ fun MyLiveTV() {
             }
         }
 
-        // Kekalkan fokus & kedudukan skrol pada saluran sebelum yang dipadam atau yang terakhir
         LaunchedEffect(pendingPostDeleteFocusIndex, hasModalOpen, showPlaylistMenu) {
             val targetIdx = pendingPostDeleteFocusIndex
             if (targetIdx != null && !hasModalOpen && !showPlaylistMenu) {
@@ -3644,7 +3768,6 @@ fun MyLiveTV() {
             }
         }
 
-        // Pulangkan fokus D-Pad & scroll ke saluran aktif apabila menu dibuka semula di Android TV
         LaunchedEffect(showDrawer, isOverlayDrawer, hasModalOpen) {
             if (isOverlayDrawer && showDrawer && !hasModalOpen && pendingPostDeleteFocusIndex == null) {
                 if (!showPlaylistMenu && filteredChannels.isNotEmpty()) {
@@ -3669,13 +3792,11 @@ fun MyLiveTV() {
         Column(
             modifier = modifier
                 .pointerInput(Unit) {
-                    // Sekat klik/sentuhan daripada tembus ke pemain video di lapisan belakang
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
                     }
                 }
         ) {
-            // BAR NAVIGASI: TV -> SKIP -> REFRESH -> SUSUN HEADER (⇄) -> SEARCH -> SETTING -> [✕]
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -3683,7 +3804,6 @@ fun MyLiveTV() {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                // 1. BUTANG TV
                 Box(
                     modifier = Modifier
                         .height(34.dp)
@@ -3720,7 +3840,6 @@ fun MyLiveTV() {
                     )
                 }
 
-                // 2. BUTANG AUTO-SKIP SALURAN RALAT
                 Box(
                     modifier = Modifier
                         .height(34.dp)
@@ -3777,7 +3896,6 @@ fun MyLiveTV() {
                     }
                 }
 
-                // 3. BUTANG REFRESH
                 Box(
                     modifier = Modifier
                         .height(34.dp)
@@ -3807,7 +3925,6 @@ fun MyLiveTV() {
                     )
                 }
 
-                // 4. BUTANG TOGOL SUSUN HEADER TAB (FAVORITE, FOLDER, PLAYLIST UTAMA)
                 Box(
                     modifier = Modifier
                         .height(34.dp)
@@ -3855,7 +3972,6 @@ fun MyLiveTV() {
                     )
                 }
 
-                // 5. BUTANG SEARCH (MOD NAVIGASI -> TEKAN OK BARU MASUK MOD MENAIP + KEYBOARD)
                 if (!isSearchTypingMode) {
                     Row(
                         modifier = Modifier
@@ -4052,7 +4168,6 @@ fun MyLiveTV() {
                     }
                 }
 
-                // 6. LOGO SETTING
                 Box(
                     modifier = Modifier
                         .size(34.dp)
@@ -4087,7 +4202,6 @@ fun MyLiveTV() {
                     )
                 }
 
-                // 7. BUTANG PANGKAH (✕) DI SEBELAH TEPI SELEPAS ICON SETTING
                 if (isOverlayDrawer) {
                     Box(
                         modifier = Modifier
@@ -4120,8 +4234,6 @@ fun MyLiveTV() {
             }
 
             if (!showPlaylistMenu) {
-                // BAR HEADER TAB MENDATAR (FAVORITE, FOLDER, PLAYLIST UTAMA, DLL.)
-                // Boleh disusun semula kiri <-> kanan menggunakan ◀ dan ▶
                 LazyRow(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -4415,7 +4527,6 @@ fun MyLiveTV() {
                     }
                 }
 
-                // Bar Petunjuk apabila Mod Susun Tab Header aktif
                 if (isReorderMode) {
                     Row(
                         modifier = Modifier
@@ -4449,7 +4560,6 @@ fun MyLiveTV() {
                     }
                 }
 
-                // Kategori Mendatar (Filter Chips)
                 LazyRow(
                     modifier = Modifier.fillMaxWidth(),
                     contentPadding = PaddingValues(horizontal = 12.dp),
@@ -4494,7 +4604,6 @@ fun MyLiveTV() {
 
                 Spacer(Modifier.height(8.dp))
 
-                // Senarai Saluran (Sokong D-Pad TV termasuk pada butang Add to & Delete + Roda Skrol Tetikus)
                 LazyColumn(
                     state = channelListState,
                     modifier = Modifier
@@ -4590,7 +4699,6 @@ fun MyLiveTV() {
                                 }
                             )
 
-                        // Helper supaya D-Pad scroll ke item seterusnya/sebelumnya apabila fokus berada pada butang Add to / Delete
                         val actionButtonDpadScrollModifier = Modifier.onPreviewKeyEvent { keyEvent ->
                             if (keyEvent.type == KeyEventType.KeyDown) {
                                 when (keyEvent.key) {
@@ -4648,20 +4756,17 @@ fun MyLiveTV() {
                                 .padding(horizontal = 7.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // Bahagian Saluran Utama (Bersebelahan dengan butang Add to & Delete supaya fokus D-Pad tidak bertindih)
                             Row(
                                 modifier = rowFocusModifier
                                     .weight(1f)
                                     .onFocusChanged { focused = it.isFocused }
                                     .focusable()
                                     .clickable {
-                                        // Kekalkan menu terbuka selepas memilih saluran walaupun dalam mod TV / landskap
                                         playChannel(channel, closeDrawerAfter = false)
                                     }
                                     .padding(vertical = 2.dp, horizontal = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                // Lencana Nombor Saluran (untuk rujukan tekan nombor di remote TV)
                                 Box(
                                     modifier = Modifier
                                         .widthIn(min = 24.dp)
@@ -4727,7 +4832,6 @@ fun MyLiveTV() {
 
                             Spacer(Modifier.width(4.dp))
 
-                            // Butang Add to (Favorite atau Folder)
                             Box(
                                 modifier = actionButtonDpadScrollModifier
                                     .background(
@@ -4774,7 +4878,6 @@ fun MyLiveTV() {
 
                             Spacer(Modifier.width(5.dp))
 
-                            // Butang Padam Saluran
                             Box(
                                 modifier = actionButtonDpadScrollModifier
                                     .background(
@@ -4812,7 +4915,6 @@ fun MyLiveTV() {
                     }
                 }
             } else {
-                // MENU SETTING: PENGURUSAN FOLDER, FAVORITE & PLAYLIST
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -4838,7 +4940,6 @@ fun MyLiveTV() {
                         .verticalScroll(settingsScrollState),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Kad Favorite
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -4890,7 +4991,6 @@ fun MyLiveTV() {
                         }
                     }
 
-                    // Senarai Folder & Saluran/Playlist di dalamnya
                     if (folders.isNotEmpty()) {
                         Text(
                             "FOLDER (${folders.size})",
@@ -4943,7 +5043,6 @@ fun MyLiveTV() {
                                     )
                                 }
 
-                                // Export Saluran dalam Folder (.m3u)
                                 Box(
                                     modifier = Modifier
                                         .background(Color(0x33B794F6), RoundedCornerShape(6.dp))
@@ -4957,7 +5056,6 @@ fun MyLiveTV() {
 
                                 Spacer(Modifier.width(6.dp))
 
-                                // Edit Nama Folder
                                 Box(
                                     modifier = Modifier
                                         .background(Color(0xFF1E2E47), RoundedCornerShape(6.dp))
@@ -4975,7 +5073,6 @@ fun MyLiveTV() {
 
                                 Spacer(Modifier.width(6.dp))
 
-                                // Padam Folder
                                 Box(
                                     modifier = Modifier
                                         .background(Color(0xFF331820), RoundedCornerShape(6.dp))
@@ -4989,7 +5086,6 @@ fun MyLiveTV() {
                             }
 
                             if (isExpanded) {
-                                // Butang cepat buka senarai saluran yang disimpan dalam folder ini
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -5020,7 +5116,6 @@ fun MyLiveTV() {
                         }
                     }
 
-                    // Senarai Playlist Umum (Tidak dimasukkan dalam folder)
                     if (ungroupedPlaylists.isNotEmpty()) {
                         if (folders.isNotEmpty()) {
                             Text(
@@ -5039,7 +5134,6 @@ fun MyLiveTV() {
 
                     Spacer(Modifier.height(4.dp))
 
-                    // Butang Cipta Folder Baharu
                     Button(
                         onClick = {
                             folderMessage = ""
@@ -5055,7 +5149,6 @@ fun MyLiveTV() {
                         Text("📁 + BUAT FOLDER BARU", fontSize = 11.sp)
                     }
 
-                    // Butang Tambah URL / Link Google Drive
                     Button(
                         onClick = {
                             playlistMessage = ""
@@ -5073,7 +5166,6 @@ fun MyLiveTV() {
                         Text("+ TAMBAH URL / DRIVE M3U", fontSize = 11.sp)
                     }
 
-                    // Butang Upload Fail M3U dari Peranti
                     Button(
                         onClick = {
                             filePickerLauncher.launch(arrayOf("*/*"))
@@ -5087,7 +5179,6 @@ fun MyLiveTV() {
                         Text("↑ UPLOAD FAIL M3U", fontSize = 11.sp)
                     }
 
-                    // Butang Export Playlist / Favorite (.m3u)
                     Button(
                         onClick = {
                             showExportDialog = true
@@ -5101,7 +5192,6 @@ fun MyLiveTV() {
                         Text("↓ EXPORT PLAYLIST / FAVORITE", fontSize = 11.sp)
                     }
 
-                    // Butang Keluar Aplikasi (Exit)
                     Button(
                         onClick = {
                             showExitDialog = true
@@ -5151,7 +5241,6 @@ fun MyLiveTV() {
                 }
             }
 
-            // Kawalan butang Back: tutup mod menaip/modal/menu dahulu, kemudian paparkan pengesahan keluar
             BackHandler(enabled = true) {
                 when {
                     isSearchTypingMode -> isSearchTypingMode = false
@@ -5203,6 +5292,7 @@ fun MyLiveTV() {
                         ) {
                             if (currentChannel != null) {
                                 OverlayIconButton("CC") {
+                                    refreshSubtitleTracks(exoPlayer.currentTracks)
                                     subtitleMessage = if (webPageUrl.isNotBlank())
                                         "Sari kata WebView dikawal laman web." else ""
                                     showSubtitleDialog = true
@@ -5275,6 +5365,7 @@ fun MyLiveTV() {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (currentChannel != null) {
                                     OverlayIconButton("CC") {
+                                        refreshSubtitleTracks(exoPlayer.currentTracks)
                                         subtitleMessage = if (webPageUrl.isNotBlank())
                                             "Sari kata WebView dikawal laman web." else ""
                                         showSubtitleDialog = true
@@ -5312,7 +5403,6 @@ fun MyLiveTV() {
                 }
             }
 
-            // PAPARAN OSD NOMBOR SALURAN APABILA NOMBOR REMOTE DITEKAN
             AnimatedVisibility(
                 visible = numberDialBuffer.isNotBlank(),
                 enter = fadeIn() + scaleIn(initialScale = 0.9f),
@@ -5349,7 +5439,6 @@ fun MyLiveTV() {
                 }
             }
 
-            // NOTIFIKASI SEMENTARA (TOAST)
             AnimatedVisibility(
                 visible = toastMessage.isNotBlank(),
                 enter = fadeIn(),
@@ -5369,7 +5458,6 @@ fun MyLiveTV() {
                 }
             }
 
-            // DIALOG PENGESAHAN KELUAR APLIKASI (YA / TIDAK)
             if (showExitDialog) {
                 Box(
                     modifier = Modifier
@@ -5469,7 +5557,6 @@ fun MyLiveTV() {
                 }
             }
 
-            // PANEL ADD TO (TAMBAH SIARAN KE FAVORITE ATAU FOLDER)
             if (channelToAddTo != null) {
                 Box(
                     modifier = Modifier
@@ -5551,7 +5638,6 @@ fun MyLiveTV() {
                             )
                         }
 
-                        // Pilihan 1: Favorite
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -5759,7 +5845,6 @@ fun MyLiveTV() {
                 }
             }
 
-            // PANEL BUAT FOLDER BARU
             if (showCreateFolderDialog) {
                 Box(
                     modifier = Modifier
@@ -5883,7 +5968,6 @@ fun MyLiveTV() {
                 }
             }
 
-            // PANEL EDIT NAMA FOLDER
             if (editingFolder != null) {
                 Box(
                     modifier = Modifier
@@ -6000,7 +6084,6 @@ fun MyLiveTV() {
                 }
             }
 
-            // PANEL PILIHAN EXPORT PLAYLIST / FAVORITE / FOLDER (.M3U)
             if (showExportDialog) {
                 Box(
                     modifier = Modifier
@@ -6114,7 +6197,6 @@ fun MyLiveTV() {
                 }
             }
 
-            // PANEL PENGESAHAN PADAM SALURAN (YA / TIDAK)
             if (channelToDelete != null) {
                 Box(
                     modifier = Modifier
@@ -6220,7 +6302,6 @@ fun MyLiveTV() {
                 }
             }
 
-            // PANEL TAMBAH PLAYLIST TERAPUNG (+ PILIH FOLDER)
             if (showAddDialog) {
                 Box(
                     modifier = Modifier
@@ -6437,7 +6518,6 @@ fun MyLiveTV() {
                 }
             }
 
-            // PANEL EDIT PLAYLIST TERAPUNG (+ PINDAH FOLDER)
             if (editingPlaylist != null) {
                 Box(
                     modifier = Modifier
@@ -6658,12 +6738,12 @@ fun MyLiveTV() {
                 }
             }
 
-            // PANEL CC / SUBTITLE TERAPUNG
+            // DIALOG CC / SUBTITLE — SATU OPTION SAHAJA (AUTO, OFF, BAHASA YANG ADA, INPUT URL, UPLOAD)
             if (showSubtitleDialog) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0x44000000))
+                        .background(Color(0x55000000))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -6675,18 +6755,19 @@ fun MyLiveTV() {
 
             AnimatedVisibility(
                 visible = showSubtitleDialog,
-                enter = fadeIn() + slideInHorizontally(initialOffsetX = { it / 2 }),
-                exit = fadeOut() + slideOutHorizontally(targetOffsetX = { it / 2 }),
+                enter = fadeIn() + scaleIn(initialScale = 0.94f),
+                exit = fadeOut() + scaleOut(targetScale = 0.94f),
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(top = 56.dp, end = 14.dp)
+                    .align(Alignment.Center)
+                    .imePadding()
+                    .padding(20.dp)
             ) {
                 Column(
                     modifier = Modifier
-                        .width(260.dp)
+                        .widthIn(max = 310.dp)
+                        .fillMaxWidth()
                         .background(
-                            color = Color(0xCC0A1220),
+                            color = Color(0xF00A1220),
                             shape = RoundedCornerShape(16.dp)
                         )
                         .border(
@@ -6703,7 +6784,7 @@ fun MyLiveTV() {
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            "SARI KATA (CC)",
+                            "CC / SUBTITLE",
                             color = Accent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.ExtraBold
@@ -6718,29 +6799,76 @@ fun MyLiveTV() {
                         )
                     }
 
-                    AnimatedCcButton("● AUTO (Terbina dalam)") {
+                    // 1. Auto (terus tutup dialog)
+                    AnimatedCcButton(
+                        text = if (!subtitleDisabled && selectedSubtitleTrackId.isBlank()) {
+                            "● Auto (Aktif)"
+                        } else {
+                            "● Auto"
+                        },
+                        accentColor = Accent
+                    ) {
                         subtitleAuto()
                     }
 
-                    AnimatedCcButton("☰ PILIH TRACK SARI KATA") {
-                        chooseSubtitleTrack()
-                    }
-
+                    // 2. Off (terus tutup dialog)
                     AnimatedCcButton(
-                        text = "○ OFF (Tutup sari kata)",
+                        text = if (subtitleDisabled) "○ Off (Aktif)" else "○ Off",
                         accentColor = DangerRed
                     ) {
                         subtitleOff()
                     }
 
+                    // 3. Bahasa yang ada (terus tutup dialog bila dipilih)
+                    Text(
+                        text = "BAHASA YANG ADA",
+                        color = Color(0xFF91A4C0),
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    if (availableSubtitleTracks.isEmpty()) {
+                        Text(
+                            text = "Tiada bahasa sari kata dikesan.",
+                            color = Color(0xFF8B9BB3),
+                            fontSize = 10.sp
+                        )
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .heightIn(max = 120.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            availableSubtitleTracks.forEach { trackOption ->
+                                val isSelected = !subtitleDisabled &&
+                                    selectedSubtitleTrackId == trackOption.id
+                                AnimatedCcButton(
+                                    text = if (isSelected) {
+                                        "✓ ${trackOption.label}"
+                                    } else {
+                                        "▸ ${trackOption.label}"
+                                    },
+                                    accentColor = if (isSelected) Color(0xFF65E6A5) else Accent
+                                ) {
+                                    selectSubtitleTrack(trackOption)
+                                }
+                            }
+                        }
+                    }
+
                     HorizontalDivider(color = Color(0x33FFFFFF))
 
+                    // 4. Input URL (dialog hanya tutup selepas selesai guna URL)
                     OutlinedTextField(
                         value = newSubtitleUrl,
-                        onValueChange = { newSubtitleUrl = it },
+                        onValueChange = {
+                            newSubtitleUrl = it
+                            if (subtitleMessage.isNotBlank()) subtitleMessage = ""
+                        },
                         placeholder = {
                             Text(
-                                "URL .srt / .vtt",
+                                "Input URL (.srt / .vtt)",
                                 fontSize = 10.sp,
                                 color = Color(0xFF8B9BB3)
                             )
@@ -6754,10 +6882,18 @@ fun MyLiveTV() {
                     )
 
                     AnimatedCcButton(
-                        text = "✓ GUNA URL SARI KATA",
+                        text = "✓ INPUT URL",
                         accentColor = Color(0xFF65E6A5)
                     ) {
                         applyExternalSubtitle()
+                    }
+
+                    // 5. Upload (dialog hanya tutup selepas selesai pilih & muat naik fail)
+                    AnimatedCcButton(
+                        text = "↑ UPLOAD (.SRT / .VTT)",
+                        accentColor = FolderPurple
+                    ) {
+                        subtitleFilePickerLauncher.launch(arrayOf("*/*"))
                     }
 
                     if (subtitleMessage.isNotBlank()) {
