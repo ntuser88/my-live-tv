@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
@@ -298,6 +299,70 @@ private fun getFileNameFromUri(context: Context, uri: Uri): String {
         ?.substringBeforeLast(".")
         ?.takeIf { it.isNotBlank() }
         ?: "Playlist Tempatan"
+}
+
+private fun sanitizeExportFileName(rawName: String): String {
+    val cleaned = rawName.trim()
+        .replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
+        .replace(Regex("""_+"""), "_")
+        .trim('_')
+        .ifBlank { "MyLiveTV_Playlist" }
+    return if (cleaned.endsWith(".m3u", ignoreCase = true)) cleaned else "$cleaned.m3u"
+}
+
+// PENJANA FAIL M3U UNTUK EXPORT (TERMASUK FAVORITE, HEADER & DRM)
+private fun buildM3UContent(channels: List<Channel>): String {
+    val sb = StringBuilder("#EXTM3U\n")
+
+    channels.forEach { ch ->
+        val targetStream = ch.url.ifBlank { ch.pageUrl }.trim()
+        if (targetStream.isBlank()) return@forEach
+
+        if (ch.drmType.isNotBlank()) {
+            val rawLicenseType = when {
+                ch.drmType.contains("clearkey", ignoreCase = true) ->
+                    "org.w3.clearkey"
+                ch.drmType.contains("widevine", ignoreCase = true) ->
+                    "com.widevine.alpha"
+                else ->
+                    ch.drmType.substringBefore(" (").trim()
+            }
+            if (rawLicenseType.isNotBlank()) {
+                sb.append("#KODIPROP:inputstream.adaptive.license_type=")
+                    .append(rawLicenseType)
+                    .append("\n")
+            }
+        }
+
+        if (ch.licenseKey.isNotBlank()) {
+            sb.append("#KODIPROP:inputstream.adaptive.license_key=")
+                .append(ch.licenseKey.trim())
+                .append("\n")
+        }
+
+        if (ch.userAgent.isNotBlank()) {
+            sb.append("#EXTVLCOPT:http-user-agent=")
+                .append(ch.userAgent.trim())
+                .append("\n")
+        }
+
+        if (ch.referrer.isNotBlank()) {
+            sb.append("#EXTVLCOPT:http-referrer=")
+                .append(ch.referrer.trim())
+                .append("\n")
+        }
+
+        val safeCategory = ch.category.ifBlank { "Lain-lain" }.replace("\"", "'")
+        val safeName = ch.name.trim()
+        sb.append("#EXTINF:-1 group-title=\"")
+            .append(safeCategory)
+            .append("\",")
+            .append(safeName)
+            .append("\n")
+        sb.append(targetStream).append("\n")
+    }
+
+    return sb.toString()
 }
 
 // PARSER M3U + SOKONGAN DRM (WIDEVINE & CLEARKEY)
@@ -1352,7 +1417,7 @@ fun MyLiveTV() {
     var showSearch by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
 
-    // STATE TAMBAH, EDIT PLAYLIST & PENGESAHAN PADAM SALURAN
+    // STATE TAMBAH, EDIT, EXPORT PLAYLIST & PENGESAHAN PADAM SALURAN
     var showAddDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var newPlaylistUrl by remember { mutableStateOf("") }
@@ -1365,6 +1430,11 @@ fun MyLiveTV() {
     var isLocalEditing by remember { mutableStateOf(false) }
 
     var channelToDelete by remember { mutableStateOf<Channel?>(null) }
+
+    var showExportDialog by remember { mutableStateOf(false) }
+    var exportingPlaylist by remember { mutableStateOf(false) }
+    var pendingExportContent by remember { mutableStateOf("") }
+    var pendingExportFileName by remember { mutableStateOf("MyLiveTV_Playlist.m3u") }
 
     LaunchedEffect(editingPlaylist) {
         if (editingPlaylist != null) {
@@ -1469,6 +1539,93 @@ fun MyLiveTV() {
             closePlayer()
         }
         channelToDelete = null
+    }
+
+    // SIMPAN FAIL M3U YANG DIEKSPORT
+    val exportFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("*/*")
+    ) { uri: Uri? ->
+        val contentToWrite = pendingExportContent
+        val fileName = pendingExportFileName
+        pendingExportContent = ""
+
+        if (uri == null || contentToWrite.isBlank()) return@rememberLauncherForActivityResult
+
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(contentToWrite.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    } ?: throw Exception("Tidak dapat membuka storan sasaran.")
+                }
+                toastMessage = "✓ Berjaya export $fileName"
+            } catch (e: Exception) {
+                errorMessage = "Gagal export playlist: ${e.message}"
+            }
+        }
+    }
+
+    fun launchM3UExport(exportName: String, channelList: List<Channel>) {
+        if (channelList.isEmpty()) {
+            errorMessage = "Tiada saluran untuk dieksport dalam $exportName."
+            return
+        }
+
+        val m3uText = buildM3UContent(channelList)
+        val fileName = sanitizeExportFileName(exportName)
+        pendingExportContent = m3uText
+        pendingExportFileName = fileName
+        showExportDialog = false
+
+        try {
+            exportFileLauncher.launch(fileName)
+        } catch (_: Exception) {
+            scope.launch {
+                try {
+                    val savedPath = withContext(Dispatchers.IO) {
+                        val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                            ?: context.filesDir
+                        if (!dir.exists()) dir.mkdirs()
+                        val outFile = File(dir, fileName)
+                        outFile.writeText(m3uText, Charsets.UTF_8)
+                        outFile.absolutePath
+                    }
+                    pendingExportContent = ""
+                    toastMessage = "✓ Disimpan ke $savedPath"
+                } catch (e: Exception) {
+                    errorMessage = "Gagal export fail: ${e.message}"
+                }
+            }
+        }
+    }
+
+    fun exportFavoritePlaylist() {
+        launchM3UExport("MyLiveTV_Favorite", favoriteChannels)
+    }
+
+    fun exportPlaylistSource(source: PlaylistSource) {
+        if (exportingPlaylist) return
+
+        if (source.id == activePlaylist.id && channels.isNotEmpty()) {
+            launchM3UExport(source.name, channels)
+            return
+        }
+
+        exportingPlaylist = true
+        scope.launch {
+            try {
+                val loaded = loadPlaylist(context, source.url)
+                val deletedKeys = readDeletedChannelKeys(context, source.id)
+                val merged = if (source.isMain) mergeChannels(loaded) else loaded
+                val finalChannels = merged.filterNot { channelDeleteKey(it) in deletedKeys }
+                launchM3UExport(source.name, finalChannels)
+            } catch (e: Exception) {
+                errorMessage = "Gagal export ${source.name}: ${e.message}"
+            } finally {
+                exportingPlaylist = false
+            }
+        }
     }
 
     fun playChannel(channel: Channel, closeDrawerAfter: Boolean = false) {
@@ -1921,7 +2078,7 @@ fun MyLiveTV() {
                 }
             }
 
-            if (loading) {
+            if (loading || exportingPlaylist) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(32.dp),
                     color = Accent,
@@ -2359,7 +2516,7 @@ fun MyLiveTV() {
                     }
                 }
             } else {
-                // Pengurusan Playlist (Tambah URL / Upload Fail / Edit / Padam)
+                // Pengurusan Playlist (Favorite + Tambah URL / Upload Fail / Edit / Export / Padam)
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -2368,8 +2525,60 @@ fun MyLiveTV() {
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    // Kad Favorite dengan Butang Export (⇩)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                if (showFavorites) Color(0xFF42310E) else CardBg,
+                                RoundedCornerShape(12.dp)
+                            )
+                            .border(
+                                1.dp,
+                                if (showFavorites) FavoriteGold else FavoriteGold.copy(alpha = 0.35f),
+                                RoundedCornerShape(12.dp)
+                            )
+                            .clickable {
+                                showFavorites = true
+                                saveShowFavorites(context, true)
+                                showPlaylistMenu = false
+                                saveShowPlaylistMenu(context, false)
+                                selectedCategory = "Semua"
+                                saveLastCategory(context, "Semua")
+                            }
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "★ Favorite",
+                                color = FavoriteGold,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                "${favoriteChannels.size} saluran kegemaran tersimpan",
+                                color = Color(0xFF91A4C0),
+                                fontSize = 9.sp
+                            )
+                        }
+
+                        // Butang Export Favorite (.m3u)
+                        Box(
+                            modifier = Modifier
+                                .background(Color(0x33FFC266), RoundedCornerShape(6.dp))
+                                .border(1.dp, FavoriteGold.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                                .focusable()
+                                .clickable { exportFavoritePlaylist() }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text("⇩", color = FavoriteGold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    // Senarai Playlist Tersimpan
                     playlists.forEach { source ->
-                        val active = activePlaylist.id == source.id
+                        val active = !showFavorites && activePlaylist.id == source.id
                         val isLocal = source.url.startsWith("local://")
 
                         Row(
@@ -2413,8 +2622,22 @@ fun MyLiveTV() {
                                 Text("✓", color = Color(0xFF65E6A5), fontSize = 14.sp)
                             }
 
+                            Spacer(Modifier.width(8.dp))
+
+                            // Butang Export Playlist (.m3u)
+                            Box(
+                                modifier = Modifier
+                                    .background(Color(0xFF0E3D36), RoundedCornerShape(6.dp))
+                                    .border(1.dp, Color(0x4465E6A5), RoundedCornerShape(6.dp))
+                                    .focusable()
+                                    .clickable { exportPlaylistSource(source) }
+                                    .padding(horizontal = 7.dp, vertical = 4.dp)
+                            ) {
+                                Text("⇩", color = Color(0xFF65E6A5), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+
                             if (!source.isMain) {
-                                Spacer(Modifier.width(8.dp))
+                                Spacer(Modifier.width(6.dp))
 
                                 // Butang Edit Playlist
                                 Box(
@@ -2482,6 +2705,20 @@ fun MyLiveTV() {
                     ) {
                         Text("↑ UPLOAD FAIL M3U", fontSize = 11.sp)
                     }
+
+                    // Butang Export Playlist / Favorite (.m3u)
+                    Button(
+                        onClick = {
+                            showExportDialog = true
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF2B4C7E)
+                        ),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("↓ EXPORT PLAYLIST / FAVORITE", fontSize = 11.sp)
+                    }
                 }
             }
         }
@@ -2502,13 +2739,14 @@ fun MyLiveTV() {
             }
 
             BackHandler(
-                enabled = channelToDelete != null || showAddDialog ||
-                    editingPlaylist != null || showSubtitleDialog ||
-                    webFullscreen || isFullscreen ||
+                enabled = showExportDialog || channelToDelete != null ||
+                    showAddDialog || editingPlaylist != null ||
+                    showSubtitleDialog || webFullscreen || isFullscreen ||
                     (!isPortrait && showDrawer && currentChannel != null) ||
                     (webPageUrl.isNotBlank() && webViewRef?.canGoBack() == true)
             ) {
                 when {
+                    showExportDialog -> showExportDialog = false
                     channelToDelete != null -> channelToDelete = null
                     showAddDialog -> showAddDialog = false
                     editingPlaylist != null -> editingPlaylist = null
@@ -2662,6 +2900,108 @@ fun MyLiveTV() {
                         .padding(horizontal = 16.dp, vertical = 8.dp)
                 ) {
                     Text(toastMessage, color = Color(0xFF65E6A5), fontSize = 11.sp)
+                }
+            }
+
+            // PANEL PILIHAN EXPORT PLAYLIST / FAVORITE (.M3U)
+            if (showExportDialog) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0x66000000))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            showExportDialog = false
+                        }
+                )
+            }
+
+            AnimatedVisibility(
+                visible = showExportDialog,
+                enter = fadeIn() + scaleIn(initialScale = 0.92f),
+                exit = fadeOut() + scaleOut(targetScale = 0.92f),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(20.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 360.dp)
+                        .fillMaxWidth()
+                        .background(
+                            color = Color(0xE60A1220),
+                            shape = RoundedCornerShape(18.dp)
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = Color(0x6619C8F5),
+                            shape = RoundedCornerShape(18.dp)
+                        )
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            "EXPORT PLAYLIST (.M3U)",
+                            color = Accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            "✕",
+                            color = Color(0xFF91A4C0),
+                            fontSize = 16.sp,
+                            modifier = Modifier
+                                .clickable { showExportDialog = false }
+                                .padding(horizontal = 4.dp)
+                        )
+                    }
+
+                    Text(
+                        "Pilih senarai saluran untuk disimpan sebagai fail .m3u",
+                        color = Color(0xFF91A4C0),
+                        fontSize = 10.sp
+                    )
+
+                    AnimatedCcButton(
+                        text = "★ EXPORT FAVORITE (${favoriteChannels.size} saluran)",
+                        accentColor = FavoriteGold
+                    ) {
+                        exportFavoritePlaylist()
+                    }
+
+                    HorizontalDivider(color = Color(0x33FFFFFF))
+
+                    Column(
+                        modifier = Modifier
+                            .heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        playlists.forEach { source ->
+                            AnimatedCcButton(
+                                text = "⇩ ${source.name}",
+                                accentColor = Color(0xFF65E6A5)
+                            ) {
+                                exportPlaylistSource(source)
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = Color(0x33FFFFFF))
+
+                    AnimatedCcButton(
+                        text = "✕ TUTUP",
+                        accentColor = Color(0xFF91A4C0)
+                    ) {
+                        showExportDialog = false
+                    }
                 }
             }
 
