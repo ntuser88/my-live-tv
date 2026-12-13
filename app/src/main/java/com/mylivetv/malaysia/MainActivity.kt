@@ -155,7 +155,8 @@ data class Channel(
     val authorization: String = "",
     val customHeaders: Map<String, String> = emptyMap(),
     val drmType: String = "",
-    val licenseKey: String = ""
+    val licenseKey: String = "",
+    val channelNumber: Int? = null
 )
 
 data class PlaylistFolder(
@@ -244,6 +245,34 @@ private fun blockedAdResponse() = WebResourceResponse(
 
 private fun cleanChannelName(name: String) =
     name.substringBefore(" [").trim()
+
+private fun extractDigitFromComposeKey(key: Key): Int? = when (key) {
+    Key.Zero, Key.NumPad0 -> 0
+    Key.One, Key.NumPad1 -> 1
+    Key.Two, Key.NumPad2 -> 2
+    Key.Three, Key.NumPad3 -> 3
+    Key.Four, Key.NumPad4 -> 4
+    Key.Five, Key.NumPad5 -> 5
+    Key.Six, Key.NumPad6 -> 6
+    Key.Seven, Key.NumPad7 -> 7
+    Key.Eight, Key.NumPad8 -> 8
+    Key.Nine, Key.NumPad9 -> 9
+    else -> null
+}
+
+private fun extractDigitFromAndroidKeyCode(keyCode: Int): Int? = when (keyCode) {
+    android.view.KeyEvent.KEYCODE_0, android.view.KeyEvent.KEYCODE_NUMPAD_0 -> 0
+    android.view.KeyEvent.KEYCODE_1, android.view.KeyEvent.KEYCODE_NUMPAD_1 -> 1
+    android.view.KeyEvent.KEYCODE_2, android.view.KeyEvent.KEYCODE_NUMPAD_2 -> 2
+    android.view.KeyEvent.KEYCODE_3, android.view.KeyEvent.KEYCODE_NUMPAD_3 -> 3
+    android.view.KeyEvent.KEYCODE_4, android.view.KeyEvent.KEYCODE_NUMPAD_4 -> 4
+    android.view.KeyEvent.KEYCODE_5, android.view.KeyEvent.KEYCODE_NUMPAD_5 -> 5
+    android.view.KeyEvent.KEYCODE_6, android.view.KeyEvent.KEYCODE_NUMPAD_6 -> 6
+    android.view.KeyEvent.KEYCODE_7, android.view.KeyEvent.KEYCODE_NUMPAD_7 -> 7
+    android.view.KeyEvent.KEYCODE_8, android.view.KeyEvent.KEYCODE_NUMPAD_8 -> 8
+    android.view.KeyEvent.KEYCODE_9, android.view.KeyEvent.KEYCODE_NUMPAD_9 -> 9
+    else -> null
+}
 
 private fun detectChannelCategory(
     groupTitle: String,
@@ -410,7 +439,10 @@ private fun buildM3UContent(channels: List<Channel>): String {
 
         val safeCategory = ch.category.ifBlank { "Lain-lain" }.replace("\"", "'")
         val safeName = ch.name.trim()
-        sb.append("#EXTINF:-1 group-title=\"")
+        val chnoAttr = if (ch.channelNumber != null) " tvg-chno=\"${ch.channelNumber}\"" else ""
+        sb.append("#EXTINF:-1")
+            .append(chnoAttr)
+            .append(" group-title=\"")
             .append(safeCategory)
             .append("\",")
             .append(safeName)
@@ -451,12 +483,13 @@ private fun applyHeaderPair(
     }
 }
 
-// PARSER M3U + SOKONGAN COOKIE, AUTHORIZATION, EXTHTTP & DRM
+// PARSER M3U + SOKONGAN COOKIE, AUTHORIZATION, EXTHTTP, DRM & NOMBOR SALURAN
 private fun parseM3U(content: String): List<Channel> {
     val result = mutableListOf<Channel>()
 
     var name = ""
     var groupTitle = ""
+    var parsedChannelNo: Int? = null
     var userAgent = ""
     var referrer = ""
     var cookie = ""
@@ -571,9 +604,20 @@ private fun parseM3U(content: String): List<Channel> {
             }
 
             line.startsWith("#EXTINF", true) -> {
-                name = cleanChannelName(
+                val rawTitle = cleanChannelName(
                     line.substringAfterLast(",").trim()
                 )
+                name = rawTitle
+
+                val chnoTag = Regex(
+                    "(?:tvg-chno|channel-number)\\s*=\\s*\"?(\\d+)\"?",
+                    RegexOption.IGNORE_CASE
+                ).find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
+
+                val leadingTitleNum = Regex("""^0*(\d{1,4})[\.\-\:\)]\s+.+""")
+                    .find(rawTitle)?.groupValues?.getOrNull(1)?.toIntOrNull()
+
+                parsedChannelNo = chnoTag ?: leadingTitleNum
 
                 groupTitle = Regex(
                     "group-title\\s*=\\s*\"([^\"]*)\"",
@@ -637,12 +681,14 @@ private fun parseM3U(content: String): List<Channel> {
                         authorization = authorization,
                         customHeaders = customHeaders.toMap(),
                         drmType = finalDrmType,
-                        licenseKey = licenseKey
+                        licenseKey = licenseKey,
+                        channelNumber = parsedChannelNo
                     )
                 )
 
                 name = ""
                 groupTitle = ""
+                parsedChannelNo = null
                 userAgent = ""
                 referrer = ""
                 cookie = ""
@@ -749,7 +795,8 @@ private fun mergeChannels(playlist: List<Channel>): List<Channel> {
                     authorization = match.authorization,
                     customHeaders = match.customHeaders,
                     drmType = match.drmType,
-                    licenseKey = match.licenseKey
+                    licenseKey = match.licenseKey,
+                    channelNumber = match.channelNumber ?: default.channelNumber
                 )
             } else default
         }
@@ -1252,6 +1299,9 @@ private fun channelListToJsonArray(channels: List<Channel>): JSONArray {
                 }
                 put("drmType", ch.drmType)
                 put("licenseKey", ch.licenseKey)
+                if (ch.channelNumber != null) {
+                    put("channelNumber", ch.channelNumber)
+                }
             }
         )
     }
@@ -1282,7 +1332,8 @@ private fun jsonArrayToChannelList(array: JSONArray): List<Channel> {
             authorization = obj.optString("authorization", ""),
             customHeaders = customMap,
             drmType = obj.optString("drmType", ""),
-            licenseKey = obj.optString("licenseKey", "")
+            licenseKey = obj.optString("licenseKey", ""),
+            channelNumber = if (obj.has("channelNumber")) obj.optInt("channelNumber") else null
         )
         if (ch.name.isNotBlank()) {
             result.add(ch)
@@ -1837,6 +1888,7 @@ private fun WebChannelView(
     blockFocus: Boolean = false,
     onOpenDrawer: () -> Unit = {},
     onUserInteraction: () -> Unit = {},
+    onNumberKeyPressed: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
     onWebViewCreated: (WebView) -> Unit,
     onStreamUrlDetected: (String) -> Unit,
@@ -1847,6 +1899,7 @@ private fun WebChannelView(
     val latestBlockFocus by rememberUpdatedState(blockFocus)
     val latestOnOpenDrawer by rememberUpdatedState(onOpenDrawer)
     val latestOnUserInteraction by rememberUpdatedState(onUserInteraction)
+    val latestOnNumberKeyPressed by rememberUpdatedState(onNumberKeyPressed)
 
     AndroidView(
         modifier = modifier,
@@ -1857,6 +1910,11 @@ private fun WebChannelView(
 
                 setOnKeyListener { _, keyCode, event ->
                     if (event.action == android.view.KeyEvent.ACTION_DOWN && !latestBlockFocus) {
+                        val digit = extractDigitFromAndroidKeyCode(keyCode)
+                        if (digit != null) {
+                            latestOnNumberKeyPressed(digit)
+                            return@setOnKeyListener true
+                        }
                         when (keyCode) {
                             android.view.KeyEvent.KEYCODE_DPAD_LEFT,
                             android.view.KeyEvent.KEYCODE_MENU -> {
@@ -2064,6 +2122,10 @@ fun MyLiveTV() {
     var showDrawer by remember { mutableStateOf(true) }
     var showOverlayControls by remember { mutableStateOf(true) }
     var searchQuery by remember { mutableStateOf("") }
+    var isSearchInputFocused by remember { mutableStateOf(false) }
+
+    // STATE INPUT NOMBOR REMOTE TV (CONTOH: TAIP 3 -> KELUAR SALURAN NO. 3)
+    var numberDialBuffer by remember { mutableStateOf("") }
 
     // STATE ADD TO (FAVORITE / FOLDER) UNTUK SALURAN TV
     var channelToAddTo by remember { mutableStateOf<Channel?>(null) }
@@ -2601,6 +2663,61 @@ fun MyLiveTV() {
         }
     }
 
+    // CARI SALURAN MENGIKUT NOMBOR YANG DITAIP PADA REMOTE TV
+    fun resolveChannelByNumber(targetNum: Int): Channel? {
+        if (targetNum <= 0) return null
+
+        // 1. Semak nombor khusus pada saluran (tvg-chno atau nombor awal nama)
+        val explicitMatch = filteredChannels.firstOrNull { it.channelNumber == targetNum }
+            ?: activeChannelList.firstOrNull { it.channelNumber == targetNum }
+        if (explicitMatch != null) return explicitMatch
+
+        // 2. Semak mengikut nombor urutan yang dipaparkan pada senarai saluran (1..N)
+        if (targetNum in 1..filteredChannels.size) {
+            return filteredChannels[targetNum - 1]
+        }
+        if (targetNum in 1..activeChannelList.size) {
+            return activeChannelList[targetNum - 1]
+        }
+
+        // 3. Sandaran: nama saluran berakhir dengan nombor tersebut (cth: TV9)
+        return filteredChannels.firstOrNull {
+            Regex("""\b0*$targetNum$""").containsMatchIn(it.name.trim())
+        } ?: activeChannelList.firstOrNull {
+            Regex("""\b0*$targetNum$""").containsMatchIn(it.name.trim())
+        }
+    }
+
+    fun handleRemoteDigitPress(digit: Int) {
+        if (hasModalOpen || isSearchInputFocused) return
+        if (numberDialBuffer.length >= 4) {
+            numberDialBuffer = digit.toString()
+        } else {
+            val next = numberDialBuffer + digit.toString()
+            numberDialBuffer = if (next == "0") "" else next
+        }
+    }
+
+    fun executeNumberDial() {
+        val raw = numberDialBuffer
+        numberDialBuffer = ""
+        val targetNum = raw.toIntOrNull() ?: return
+        val matched = resolveChannelByNumber(targetNum)
+        if (matched != null) {
+            playChannel(matched, closeDrawerAfter = false)
+            toastMessage = "📺 Saluran $targetNum: ${matched.name}"
+        } else {
+            toastMessage = "Saluran nombor $targetNum tidak ditemui."
+        }
+    }
+
+    LaunchedEffect(numberDialBuffer) {
+        if (numberDialBuffer.isNotBlank()) {
+            delay(1500)
+            executeNumberDial()
+        }
+    }
+
     LaunchedEffect(pendingAutoSkipTrigger) {
         if (pendingAutoSkipTrigger == 0 || !autoSkipError) return@LaunchedEffect
         val failedChannel = currentChannel ?: return@LaunchedEffect
@@ -2676,7 +2793,7 @@ fun MyLiveTV() {
                             it.name.equals(lastName, ignoreCase = true)
                         }
                         if (lastChannel != null) {
-                            playChannel(lastChannel, closeDrawerAfter = true)
+                            playChannel(lastChannel, closeDrawerAfter = false)
                         }
                     }
                 }
@@ -3087,6 +3204,9 @@ fun MyLiveTV() {
                         onUserInteraction = {
                             showOverlayControls = true
                         },
+                        onNumberKeyPressed = { digit ->
+                            handleRemoteDigitPress(digit)
+                        },
                         modifier = Modifier.fillMaxSize(),
                         onWebViewCreated = { webViewRef = it },
                         onStreamUrlDetected = { detectedStreamUrl = it },
@@ -3110,6 +3230,11 @@ fun MyLiveTV() {
                                     if (event.action == android.view.KeyEvent.ACTION_DOWN &&
                                         !latestBlockPlayerFocus
                                     ) {
+                                        val digit = extractDigitFromAndroidKeyCode(keyCode)
+                                        if (digit != null) {
+                                            handleRemoteDigitPress(digit)
+                                            return@setOnKeyListener true
+                                        }
                                         when (keyCode) {
                                             android.view.KeyEvent.KEYCODE_DPAD_LEFT,
                                             android.view.KeyEvent.KEYCODE_MENU -> {
@@ -3412,7 +3537,7 @@ fun MyLiveTV() {
                     }
                 }
         ) {
-            // BAR NAVIGASI: [✕] -> TV -> SKIP -> REFRESH -> SUSUN HEADER (⇄) -> SEARCH -> SETTING
+            // BAR NAVIGASI: TV -> SKIP -> REFRESH -> SUSUN HEADER (⇄) -> SEARCH -> SETTING -> [✕]
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -3420,34 +3545,6 @@ fun MyLiveTV() {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                if (isOverlayDrawer) {
-                    Box(
-                        modifier = Modifier
-                            .height(34.dp)
-                            .background(
-                                color = if (closeDrawerFocused) FocusChannelBg else Color(0x990A1220),
-                                shape = RoundedCornerShape(10.dp)
-                            )
-                            .border(
-                                width = 1.dp,
-                                color = if (closeDrawerFocused) Accent else Color(0x44FFFFFF),
-                                shape = RoundedCornerShape(10.dp)
-                            )
-                            .onFocusChanged { closeDrawerFocused = it.isFocused }
-                            .focusable()
-                            .clickable { showDrawer = false }
-                            .padding(horizontal = 7.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "✕",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-
                 // 1. BUTANG TV
                 Box(
                     modifier = Modifier
@@ -3664,7 +3761,10 @@ fun MyLiveTV() {
                             cursorBrush = SolidColor(Accent),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .onFocusChanged { searchFocused = it.isFocused }
+                                .onFocusChanged {
+                                    searchFocused = it.isFocused
+                                    isSearchInputFocused = it.isFocused
+                                }
                         )
                     }
 
@@ -3681,7 +3781,7 @@ fun MyLiveTV() {
                     }
                 }
 
-                // 6. LOGO SETTING DI TEPI SEBELAH KANAN SEKALI
+                // 6. LOGO SETTING
                 Box(
                     modifier = Modifier
                         .size(34.dp)
@@ -3713,6 +3813,34 @@ fun MyLiveTV() {
                         tint = if (showPlaylistMenu || settingFocused) Accent else Color.White,
                         modifier = Modifier.size(16.dp)
                     )
+                }
+
+                // 7. BUTANG PANGKAH (✕) DI SEBELAH TEPI SELEPAS ICON SETTING
+                if (isOverlayDrawer) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .background(
+                                color = if (closeDrawerFocused) Color(0x66FF8585) else Color(0x990A1220),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = if (closeDrawerFocused) FocusChannelBorder else Color(0x55FF8585),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .onFocusChanged { closeDrawerFocused = it.isFocused }
+                            .focusable()
+                            .clickable { showDrawer = false },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "✕",
+                            color = if (closeDrawerFocused) Color.White else DangerRed,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
                 }
             }
 
@@ -4091,7 +4219,7 @@ fun MyLiveTV() {
 
                 Spacer(Modifier.height(8.dp))
 
-                // Senarai Saluran (Sokong D-Pad TV + Roda Skrol Tetikus)
+                // Senarai Saluran (Sokong D-Pad TV termasuk pada butang Add to & Delete + Roda Skrol Tetikus)
                 LazyColumn(
                     state = channelListState,
                     modifier = Modifier
@@ -4154,6 +4282,7 @@ fun MyLiveTV() {
                         }
                     ) { idx, channel ->
                         val selected = currentChannel?.name == channel.name
+                        val displayNumber = channel.channelNumber ?: (idx + 1)
                         val isFav = favoriteChannels.any { isSameChannel(it, channel) }
                         val savedInFolderCount = folders.count { f ->
                             folderChannels[f.id].orEmpty().any { isSameChannel(it, channel) }
@@ -4176,8 +4305,41 @@ fun MyLiveTV() {
                             Modifier
                         }
 
+                        // Helper supaya D-Pad scroll ke item seterusnya/sebelumnya apabila fokus berada pada butang Add to / Delete
+                        val actionButtonDpadScrollModifier = Modifier.onPreviewKeyEvent { keyEvent ->
+                            if (keyEvent.type == KeyEventType.KeyDown) {
+                                when (keyEvent.key) {
+                                    Key.DirectionDown -> {
+                                        if (idx < filteredChannels.lastIndex) {
+                                            val lastVisible = channelListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: idx
+                                            if (idx + 1 >= lastVisible) {
+                                                scope.launch {
+                                                    channelListState.scrollToItem((idx + 1).coerceAtMost(filteredChannels.lastIndex))
+                                                }
+                                            }
+                                        }
+                                        false
+                                    }
+                                    Key.DirectionUp -> {
+                                        if (idx > 0) {
+                                            val firstVisible = channelListState.firstVisibleItemIndex
+                                            if (idx - 1 <= firstVisible) {
+                                                scope.launch {
+                                                    channelListState.scrollToItem((idx - 1).coerceAtLeast(0))
+                                                }
+                                            }
+                                        }
+                                        false
+                                    }
+                                    else -> false
+                                }
+                            } else {
+                                false
+                            }
+                        }
+
                         Row(
-                            modifier = rowFocusModifier
+                            modifier = Modifier
                                 .fillMaxWidth()
                                 .background(
                                     when {
@@ -4198,53 +4360,91 @@ fun MyLiveTV() {
                                     },
                                     shape = RoundedCornerShape(12.dp)
                                 )
-                                .onFocusChanged { focused = it.isFocused }
-                                .focusable()
-                                .clickable {
-                                    playChannel(channel, closeDrawerAfter = isOverlayDrawer)
-                                }
-                                .padding(8.dp),
+                                .padding(horizontal = 7.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            ChannelLogo(channel, 38.dp)
+                            // Bahagian Saluran Utama (Bersebelahan dengan butang Add to & Delete supaya fokus D-Pad tidak bertindih)
+                            Row(
+                                modifier = rowFocusModifier
+                                    .weight(1f)
+                                    .onFocusChanged { focused = it.isFocused }
+                                    .focusable()
+                                    .clickable {
+                                        // Kekalkan menu terbuka selepas memilih saluran walaupun dalam mod TV / landskap
+                                        playChannel(channel, closeDrawerAfter = false)
+                                    }
+                                    .padding(vertical = 2.dp, horizontal = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                // Lencana Nombor Saluran (untuk rujukan tekan nombor di remote TV)
+                                Box(
+                                    modifier = Modifier
+                                        .widthIn(min = 24.dp)
+                                        .background(
+                                            color = if (selected || focused) Accent.copy(alpha = 0.25f) else Color(0xFF0E1726),
+                                            shape = RoundedCornerShape(6.dp)
+                                        )
+                                        .border(
+                                            width = 0.8.dp,
+                                            color = if (selected || focused) Accent else Color(0x33FFFFFF),
+                                            shape = RoundedCornerShape(6.dp)
+                                        )
+                                        .padding(horizontal = 4.dp, vertical = 3.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = displayNumber.toString(),
+                                        color = if (selected || focused) Accent else Color(0xFFD0DCEB),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1
+                                    )
+                                }
 
-                            Spacer(Modifier.width(10.dp))
+                                Spacer(Modifier.width(7.dp))
 
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    channel.name,
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = when {
-                                        channelError != null -> "● ERROR ($channelError)"
-                                        channel.drmType.isNotBlank() -> "● DRM"
-                                        channel.url.isNotBlank() -> "● LIVE"
-                                        else -> "● WEB"
-                                    },
-                                    color = when {
-                                        channelError != null -> DangerRed
-                                        channel.drmType.isNotBlank() -> FavoriteGold
-                                        channel.url.isNotBlank() -> Color(0xFF65E6A5)
-                                        else -> Color(0xFF91A4C0)
-                                    },
-                                    fontSize = 9.sp,
-                                    fontWeight = if (channelError != null) FontWeight.Bold else FontWeight.Normal
-                                )
+                                ChannelLogo(channel, 36.dp)
+
+                                Spacer(Modifier.width(8.dp))
+
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        channel.name,
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = when {
+                                            channelError != null -> "● ERROR ($channelError)"
+                                            channel.drmType.isNotBlank() -> "● DRM"
+                                            channel.url.isNotBlank() -> "● LIVE"
+                                            else -> "● WEB"
+                                        },
+                                        color = when {
+                                            channelError != null -> DangerRed
+                                            channel.drmType.isNotBlank() -> FavoriteGold
+                                            channel.url.isNotBlank() -> Color(0xFF65E6A5)
+                                            else -> Color(0xFF91A4C0)
+                                        },
+                                        fontSize = 9.sp,
+                                        fontWeight = if (channelError != null) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                }
+
+                                if (selected) {
+                                    Text("▶", color = Accent, fontSize = 11.sp)
+                                    Spacer(Modifier.width(4.dp))
+                                }
                             }
 
-                            if (selected) {
-                                Text("▶", color = Accent, fontSize = 11.sp)
-                                Spacer(Modifier.width(6.dp))
-                            }
+                            Spacer(Modifier.width(4.dp))
 
                             // Butang Add to (Favorite atau Folder)
                             Box(
-                                modifier = Modifier
+                                modifier = actionButtonDpadScrollModifier
                                     .background(
                                         color = when {
                                             addToFocused -> FocusChannelBg
@@ -4271,7 +4471,7 @@ fun MyLiveTV() {
                                         quickFolderInput = ""
                                         channelToAddTo = channel
                                     }
-                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                    .padding(horizontal = 7.dp, vertical = 5.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
@@ -4281,7 +4481,7 @@ fun MyLiveTV() {
                                         savedInFolderCount > 0 -> FolderPurple
                                         else -> Accent
                                     },
-                                    fontSize = 10.sp,
+                                    fontSize = 9.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1
                                 )
@@ -4291,7 +4491,7 @@ fun MyLiveTV() {
 
                             // Butang Padam Saluran
                             Box(
-                                modifier = Modifier
+                                modifier = actionButtonDpadScrollModifier
                                     .background(
                                         color = if (delFocused)
                                             Color(0x66FF8585)
@@ -4316,7 +4516,7 @@ fun MyLiveTV() {
                                 Text(
                                     text = "✕",
                                     color = DangerRed,
-                                    fontSize = 12.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -4622,6 +4822,22 @@ fun MyLiveTV() {
             modifier = Modifier
                 .fillMaxSize()
                 .background(DarkBg)
+                .onPreviewKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyDown && !hasModalOpen && !isSearchInputFocused) {
+                        val digit = extractDigitFromComposeKey(event.key)
+                        if (digit != null) {
+                            handleRemoteDigitPress(digit)
+                            return@onPreviewKeyEvent true
+                        }
+                        if (numberDialBuffer.isNotBlank() &&
+                            (event.key == Key.Enter || event.key == Key.DirectionCenter)
+                        ) {
+                            executeNumberDial()
+                            return@onPreviewKeyEvent true
+                        }
+                    }
+                    false
+                }
         ) {
             val isPortrait = maxHeight > maxWidth
 
@@ -4637,7 +4853,6 @@ fun MyLiveTV() {
                     showExportDialog || channelToDelete != null ||
                     showAddDialog || editingPlaylist != null ||
                     showSubtitleDialog || webFullscreen || isFullscreen ||
-                    (!isPortrait && showDrawer && currentChannel != null) ||
                     (webPageUrl.isNotBlank() && webViewRef?.canGoBack() == true)
             ) {
                 when {
@@ -4652,7 +4867,6 @@ fun MyLiveTV() {
                     showSubtitleDialog -> showSubtitleDialog = false
                     webFullscreen -> mainActivity?.hideWebCustomView()
                     isFullscreen -> toggleFullscreen(false)
-                    !isPortrait && showDrawer && currentChannel != null -> showDrawer = false
                     webPageUrl.isNotBlank() && webViewRef?.canGoBack() == true ->
                         webViewRef?.goBack()
                 }
@@ -4770,7 +4984,7 @@ fun MyLiveTV() {
                         exit = fadeOut() + slideOutHorizontally(targetOffsetX = { -it }),
                         modifier = Modifier
                             .align(Alignment.CenterStart)
-                            .width(335.dp)
+                            .width(345.dp)
                             .fillMaxHeight()
                     ) {
                         ChannelAndPlaylistPanel(
@@ -4783,6 +4997,43 @@ fun MyLiveTV() {
                                 .navigationBarsPadding()
                         )
                     }
+                }
+            }
+
+            // PAPARAN OSD NOMBOR SALURAN APABILA NOMBOR REMOTE DITEKAN
+            AnimatedVisibility(
+                visible = numberDialBuffer.isNotBlank(),
+                enter = fadeIn() + scaleIn(initialScale = 0.9f),
+                exit = fadeOut() + scaleOut(targetScale = 0.9f),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 56.dp, end = 18.dp)
+            ) {
+                val previewNum = numberDialBuffer.toIntOrNull()
+                val previewChannel = previewNum?.let { resolveChannelByNumber(it) }
+
+                Column(
+                    modifier = Modifier
+                        .background(Color(0xE60A1220), RoundedCornerShape(14.dp))
+                        .border(1.5.dp, Accent, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalAlignment = Alignment.End
+                ) {
+                    Text(
+                        text = "CH $numberDialBuffer",
+                        color = Accent,
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = previewChannel?.name ?: "Tiada saluran",
+                        color = if (previewChannel != null) Color.White else DangerRed,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
