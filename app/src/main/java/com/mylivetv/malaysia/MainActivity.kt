@@ -1,4 +1,3 @@
-
 package com.mylivetv.malaysia
 
 import android.content.Intent
@@ -33,6 +32,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -398,7 +399,6 @@ private fun channelLogoUrl(name: String): String {
     return "https://drive.google.com/uc?export=download&id=$id"
 }
 
-// SIMPAN PLAYLIST DALAM TELEFON
 private fun readSavedPlaylists(
     context: android.content.Context
 ): List<PlaylistSource> {
@@ -453,7 +453,6 @@ private fun savePlaylists(
         "my_live_tv_playlists", android.content.Context.MODE_PRIVATE
     ).edit().putString("items", array.toString()).apply()
 }
-
 class MainActivity : ComponentActivity() {
     private var customView: View? = null
     private var customViewCallback:
@@ -708,7 +707,6 @@ private fun WebChannelView(
         }
     )
 }
-
 @Composable
 fun MyLiveTV() {
     val context = LocalContext.current
@@ -787,17 +785,18 @@ fun MyLiveTV() {
         detectedStreamUrl = ""
     }
 
-    fun refreshPlaylist() {
+    fun refreshPlaylist(source: PlaylistSource = activePlaylist) {
         if (loading) return
 
-        scope.launch {
-            loading = true
-            errorMessage = ""
-            playlistMessage = ""
+        loading = true
+        errorMessage = ""
+        playlistMessage = ""
 
+        scope.launch {
             try {
-                val loadedChannels = loadPlaylist(activePlaylist.url)
-                channels = if (activePlaylist.isMain) {
+                val loadedChannels = loadPlaylist(source.url)
+
+                channels = if (source.isMain) {
                     mergeChannels(loadedChannels)
                 } else {
                     loadedChannels
@@ -809,8 +808,11 @@ fun MyLiveTV() {
 
                 playlistMessage =
                     "${channels.size} saluran berjaya dimuatkan."
+
             } catch (e: Exception) {
-                errorMessage = "Gagal memuat playlist: ${e.message}"
+                loaded = false
+                errorMessage =
+                    "Gagal memuat playlist: ${e.message}"
             } finally {
                 loading = false
             }
@@ -819,10 +821,12 @@ fun MyLiveTV() {
 
     fun selectPlaylist(source: PlaylistSource) {
         if (loading) return
+
         activePlaylist = source
         showPlaylistMenu = false
         loaded = false
-        refreshPlaylist()
+
+        refreshPlaylist(source)
     }
 
     fun addPlaylist() {
@@ -985,9 +989,7 @@ fun MyLiveTV() {
         }
 
         if (fullscreen && currentChannel != null) {
-            Box(
-                Modifier.fillMaxSize().background(Color.Black)
-            ) {
+            Box(Modifier.fillMaxSize().background(Color.Black)) {
                 if (webPageUrl.isNotBlank()) {
                     WebChannelView(
                         url = webPageUrl,
@@ -1056,20 +1058,16 @@ fun MyLiveTV() {
                     )
 
                     Spacer(Modifier.height(18.dp))
-
                     Text(
                         "MENU UTAMA",
                         color = Color(0xFF8B9BB3),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
                     )
-
                     Spacer(Modifier.height(8.dp))
 
                     Button(
-                        onClick = {
-                            showPlaylistMenu = false
-                        },
+                        onClick = { showPlaylistMenu = false },
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (!showPlaylistMenu)
@@ -1104,15 +1102,17 @@ fun MyLiveTV() {
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold
                         )
-
                         Spacer(Modifier.height(8.dp))
 
-                        Column(
-                            Modifier.weight(1f).verticalScroll(
-                                rememberScrollState()
-                            ).focusGroup()
+                        LazyColumn(
+                            modifier = Modifier.weight(1f).focusGroup()
                         ) {
-                            channels.forEach { channel ->
+                            itemsIndexed(
+                                channels,
+                                key = { index, channel ->
+                                    "$index-${channel.name}"
+                                }
+                            ) { _, channel ->
                                 val selected =
                                     currentChannel?.name == channel.name
 
@@ -1205,7 +1205,6 @@ fun MyLiveTV() {
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold
                             )
-
                             Spacer(Modifier.height(10.dp))
 
                             playlists.forEach { source ->
@@ -1231,11 +1230,7 @@ fun MyLiveTV() {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(
-                                            "☷",
-                                            color = Accent,
-                                            fontSize = 18.sp
-                                        )
+                                        Text("☷", color = Accent, fontSize = 18.sp)
                                         Spacer(Modifier.width(8.dp))
                                         Text(
                                             source.name,
@@ -1291,7 +1286,6 @@ fun MyLiveTV() {
                         }
 
                         Spacer(Modifier.height(6.dp))
-
                         Text(
                             "${playlists.size} playlist disimpan",
                             color = Color(0xFF8B9BB3),
@@ -1372,11 +1366,7 @@ fun MyLiveTV() {
                             verticalArrangement = Arrangement.Center,
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Text(
-                                "☷",
-                                color = Accent,
-                                fontSize = 52.sp
-                            )
+                            Text("☷", color = Accent, fontSize = 52.sp)
                             Spacer(Modifier.height(12.dp))
                             Text(
                                 "PLAYLIST SAYA",
