@@ -1674,6 +1674,7 @@ class MainActivity : ComponentActivity() {
 private fun AnimatedCcButton(
     text: String,
     accentColor: Color = Accent,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -1694,7 +1695,7 @@ private fun AnimatedCcButton(
     )
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .scale(scale)
             .background(
@@ -1735,6 +1736,7 @@ private fun AnimatedCcButton(
 private fun OverlayIconButton(
     label: String,
     active: Boolean = false,
+    accentColor: Color = Accent,
     onClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -1751,7 +1753,7 @@ private fun OverlayIconButton(
             )
             .border(
                 width = 1.dp,
-                color = if (focused || active) Accent else Color(0x44FFFFFF),
+                color = if (focused || active) accentColor else Color(0x44FFFFFF),
                 shape = RoundedCornerShape(10.dp)
             )
             .onFocusChanged { focused = it.isFocused }
@@ -1762,7 +1764,7 @@ private fun OverlayIconButton(
     ) {
         Text(
             text = label,
-            color = Color.White,
+            color = if (accentColor == DangerRed && !focused) DangerRed else Color.White,
             fontSize = 10.sp,
             fontWeight = FontWeight.Bold
         )
@@ -2124,6 +2126,9 @@ fun MyLiveTV() {
     var searchQuery by remember { mutableStateOf("") }
     var isSearchInputFocused by remember { mutableStateOf(false) }
 
+    // STATE DIALOG PENGESAHAN KELUAR APLIKASI (YA / TIDAK)
+    var showExitDialog by remember { mutableStateOf(false) }
+
     // STATE INPUT NOMBOR REMOTE TV (CONTOH: TAIP 3 -> KELUAR SALURAN NO. 3)
     var numberDialBuffer by remember { mutableStateOf("") }
 
@@ -2161,7 +2166,7 @@ fun MyLiveTV() {
     var pendingExportContent by remember { mutableStateOf("") }
     var pendingExportFileName by remember { mutableStateOf("MyLiveTV_Playlist.m3u") }
 
-    val hasModalOpen = channelToAddTo != null ||
+    val hasModalOpen = showExitDialog || channelToAddTo != null ||
         showCreateFolderDialog || editingFolder != null ||
         showExportDialog || channelToDelete != null ||
         showAddDialog || editingPlaylist != null ||
@@ -2419,6 +2424,12 @@ fun MyLiveTV() {
         subtitleUrl = ""
         newSubtitleUrl = ""
         subtitleMessage = ""
+    }
+
+    fun exitApplication() {
+        showExitDialog = false
+        closePlayer()
+        mainActivity?.finishAffinity() ?: mainActivity?.finish()
     }
 
     fun confirmDeleteChannel() {
@@ -4812,6 +4823,22 @@ fun MyLiveTV() {
                     ) {
                         Text("↓ EXPORT PLAYLIST / FAVORITE", fontSize = 11.sp)
                     }
+
+                    // Butang Keluar Aplikasi (Exit)
+                    Button(
+                        onClick = {
+                            showExitDialog = true
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF7A1C24)
+                        ),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("⏻ KELUAR APLIKASI (EXIT)", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+
+                    Spacer(Modifier.height(8.dp))
                 }
             }
         }
@@ -4847,15 +4874,10 @@ fun MyLiveTV() {
                 }
             }
 
-            BackHandler(
-                enabled = isReorderMode || channelToAddTo != null ||
-                    showCreateFolderDialog || editingFolder != null ||
-                    showExportDialog || channelToDelete != null ||
-                    showAddDialog || editingPlaylist != null ||
-                    showSubtitleDialog || webFullscreen || isFullscreen ||
-                    (webPageUrl.isNotBlank() && webViewRef?.canGoBack() == true)
-            ) {
+            // Kawalan butang Back: tutup modal/menu dahulu, kemudian paparkan pengesahan keluar
+            BackHandler(enabled = true) {
                 when {
+                    showExitDialog -> showExitDialog = false
                     isReorderMode -> isReorderMode = false
                     channelToAddTo != null -> channelToAddTo = null
                     showCreateFolderDialog -> showCreateFolderDialog = false
@@ -4867,8 +4889,14 @@ fun MyLiveTV() {
                     showSubtitleDialog -> showSubtitleDialog = false
                     webFullscreen -> mainActivity?.hideWebCustomView()
                     isFullscreen -> toggleFullscreen(false)
+                    !isPortrait && showDrawer -> showDrawer = false
+                    isPortrait && showPlaylistMenu -> {
+                        showPlaylistMenu = false
+                        saveShowPlaylistMenu(context, false)
+                    }
                     webPageUrl.isNotBlank() && webViewRef?.canGoBack() == true ->
                         webViewRef?.goBack()
+                    else -> showExitDialog = true
                 }
             }
 
@@ -4889,13 +4917,13 @@ fun MyLiveTV() {
                             blockPlayerFocus = hasModalOpen
                         )
 
-                        if (currentChannel != null) {
-                            Row(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (currentChannel != null) {
                                 OverlayIconButton("CC") {
                                     subtitleMessage = if (webPageUrl.isNotBlank())
                                         "Sari kata WebView dikawal laman web." else ""
@@ -4904,6 +4932,9 @@ fun MyLiveTV() {
                                 OverlayIconButton("⛶") {
                                     toggleFullscreen(true)
                                 }
+                            }
+                            OverlayIconButton("⏻ EXIT", accentColor = DangerRed) {
+                                showExitDialog = true
                             }
                         }
                     }
@@ -4963,8 +4994,8 @@ fun MyLiveTV() {
                                 }
                             }
 
-                            if (currentChannel != null) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (currentChannel != null) {
                                     OverlayIconButton("CC") {
                                         subtitleMessage = if (webPageUrl.isNotBlank())
                                             "Sari kata WebView dikawal laman web." else ""
@@ -4973,6 +5004,9 @@ fun MyLiveTV() {
                                     OverlayIconButton(if (isFullscreen) "⤡ KELUAR" else "⛶ PENUH") {
                                         toggleFullscreen(!isFullscreen)
                                     }
+                                }
+                                OverlayIconButton("⏻ EXIT", accentColor = DangerRed) {
+                                    showExitDialog = true
                                 }
                             }
                         }
@@ -5054,6 +5088,106 @@ fun MyLiveTV() {
                         .padding(horizontal = 16.dp, vertical = 8.dp)
                 ) {
                     Text(toastMessage, color = Color(0xFF65E6A5), fontSize = 11.sp)
+                }
+            }
+
+            // DIALOG PENGESAHAN KELUAR APLIKASI (YA / TIDAK)
+            if (showExitDialog) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0x77000000))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            showExitDialog = false
+                        }
+                )
+            }
+
+            AnimatedVisibility(
+                visible = showExitDialog,
+                enter = fadeIn() + scaleIn(initialScale = 0.92f),
+                exit = fadeOut() + scaleOut(targetScale = 0.92f),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(20.dp)
+            ) {
+                val cancelExitFocusRequester = remember { FocusRequester() }
+
+                LaunchedEffect(Unit) {
+                    delay(60)
+                    runCatching { cancelExitFocusRequester.requestFocus() }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 340.dp)
+                        .fillMaxWidth()
+                        .background(
+                            color = Color(0xF00A1220),
+                            shape = RoundedCornerShape(18.dp)
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = DangerRed.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(18.dp)
+                        )
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            "KELUAR APLIKASI?",
+                            color = DangerRed,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            "✕",
+                            color = Color(0xFF91A4C0),
+                            fontSize = 16.sp,
+                            modifier = Modifier
+                                .clickable { showExitDialog = false }
+                                .padding(horizontal = 4.dp)
+                        )
+                    }
+
+                    Text(
+                        "Adakah anda pasti mahu keluar daripada aplikasi MY LIVE TV?",
+                        color = Color.White,
+                        fontSize = 11.5.sp
+                    )
+
+                    HorizontalDivider(color = Color(0x33FFFFFF))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(Modifier.weight(1f)) {
+                            AnimatedCcButton(
+                                text = "✕ TIDAK",
+                                accentColor = Color(0xFF91A4C0),
+                                modifier = Modifier.focusRequester(cancelExitFocusRequester)
+                            ) {
+                                showExitDialog = false
+                            }
+                        }
+                        Box(Modifier.weight(1f)) {
+                            AnimatedCcButton(
+                                text = "✓ YA, KELUAR",
+                                accentColor = DangerRed
+                            ) {
+                                exitApplication()
+                            }
+                        }
+                    }
                 }
             }
 
