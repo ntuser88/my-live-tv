@@ -2,12 +2,15 @@
 package com.mylivetv.malaysia
 
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -15,15 +18,16 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -83,7 +87,6 @@ data class Channel(
     val referrer: String = ""
 )
 
-// SALURAN WEBVIEW DAN SALURAN ASAL
 private val defaultChannels = listOf(
     Channel("TV1", "Nasional",
         pageUrl = "https://rtmklik.rtm.gov.my/live/tv/tv1"),
@@ -93,59 +96,33 @@ private val defaultChannels = listOf(
         pageUrl = "https://rtmklik.rtm.gov.my/live/tv/tvokey"),
     Channel("Berita RTM", "Berita",
         pageUrl = "https://rtmklik.rtm.gov.my/live/tv/beritartm"),
-
-    // SUKAN RTM - TVMALAY
     Channel("Sukan RTM", "Sukan",
         pageUrl = "https://tvmalay.my/sukan-rtm/"),
-
     Channel("TV6", "Nasional",
         pageUrl = "https://rtmklik.rtm.gov.my/"),
-
-    // TV3 - TVMALAY
     Channel("TV3", "Hiburan",
         pageUrl = "https://tvmalay.my/tv3/"),
-
-    // 8TV - TVMALAY
     Channel("8TV", "Hiburan",
         pageUrl = "https://tvmalay.my/8tv/"),
-
-    // TV9 - TVMALAY
     Channel("TV9", "Hiburan",
         pageUrl = "https://tvmalay.my/tv9/"),
-
     Channel("Bernama TV", "Berita",
         pageUrl = "https://www.youtube.com/watch?v=xhOiKF1eCI0"),
-
-    // AWESOME TV - YOUTUBE
     Channel("Awesome TV", "Hiburan",
         pageUrl = "https://m.youtube.com/watch?v=85pkdboyVpA"),
-
-    // TV ALHIJRAH - TVMALAY
     Channel("TV AlHijrah", "Nasional",
         pageUrl = "https://tvmalay.my/tv-alhijrah/"),
-
-    // TVS - TVMALAY
     Channel("TVS", "Nasional",
         pageUrl = "https://tvmalay.my/tvs/"),
-
     Channel("Suke TV", "Hiburan")
 )
 
-// SALURAN YANG DIKHAS-KAN MENGGUNAKAN WEBVIEW
 private val webOnlyChannels = setOf(
-    "TV3",
-    "TV9",
-    "8TV",
-    "Sukan RTM",
-    "TV AlHijrah",
-    "TVS",
-    "Awesome TV"
+    "TV3", "TV9", "8TV", "Sukan RTM",
+    "TV AlHijrah", "TVS", "Awesome TV"
 )
 
-// ========================================
-// ADBLOCKER - SENARAI DOMAIN IKLAN
-// ========================================
-
+// ADBLOCKER
 private val adDomains = setOf(
     "doubleclick.net",
     "googlesyndication.com",
@@ -172,13 +149,9 @@ private val adDomains = setOf(
     "juicyads.com"
 )
 
-// SEMAK DOMAIN IKLAN
 private fun isAdUrl(url: String): Boolean {
     return try {
-        val host = Uri.parse(url).host
-            ?.lowercase()
-            ?: return false
-
+        val host = Uri.parse(url).host?.lowercase() ?: return false
         adDomains.any { domain ->
             host == domain || host.endsWith(".$domain")
         }
@@ -187,7 +160,6 @@ private fun isAdUrl(url: String): Boolean {
     }
 }
 
-// RESPONS KOSONG UNTUK PERMINTAAN IKLAN
 private fun blockedAdResponse(): WebResourceResponse {
     return WebResourceResponse(
         "text/plain",
@@ -196,9 +168,8 @@ private fun blockedAdResponse(): WebResourceResponse {
     )
 }
 
-private fun cleanChannelName(name: String): String {
-    return name.substringBefore(" [").trim()
-}
+private fun cleanChannelName(name: String): String =
+    name.substringBefore(" [").trim()
 
 private fun parseM3U(content: String): List<Channel> {
     val result = mutableListOf<Channel>()
@@ -231,7 +202,6 @@ private fun parseM3U(content: String): List<Channel> {
             (line.startsWith("http://", true) ||
              line.startsWith("https://", true)) &&
                 name.isNotBlank() -> {
-
                 result.add(
                     Channel(
                         name = name,
@@ -241,14 +211,12 @@ private fun parseM3U(content: String): List<Channel> {
                         referrer = referrer
                     )
                 )
-
                 name = ""
                 userAgent = ""
                 referrer = ""
             }
         }
     }
-
     return result
 }
 
@@ -284,26 +252,18 @@ private suspend fun loadPlaylist(): List<Channel> {
     }
 }
 
-// MERGE PLAYLIST
-// TUJUH SALURAN WEBVIEW TIDAK AKAN DITIMPA OLEH PAUTAN M3U
 private fun mergeChannels(playlist: List<Channel>): List<Channel> {
     return defaultChannels.map { default ->
-
         val isWebOnly = webOnlyChannels.any {
             it.equals(default.name, ignoreCase = true)
         }
 
         if (isWebOnly) {
-            default.copy(
-                url = "",
-                userAgent = "",
-                referrer = ""
-            )
+            default.copy(url = "", userAgent = "", referrer = "")
         } else {
             val match = playlist.firstOrNull {
                 cleanChannelName(it.name).equals(
-                    default.name,
-                    ignoreCase = true
+                    default.name, ignoreCase = true
                 )
             }
 
@@ -436,7 +396,6 @@ private fun channelColor(name: String): Color {
     }
 }
 
-// LOGO 14 SALURAN DARIPADA GOOGLE DRIVE
 private fun channelLogoUrl(name: String): String {
     val fileIds = mapOf(
         "8TV" to "12y4GnOPogrRCJjtcaZssNQv6FViGh6aN",
@@ -456,20 +415,111 @@ private fun channelLogoUrl(name: String): String {
     )
 
     val fileId = fileIds[name] ?: return ""
-
     return "https://drive.google.com/uc?export=download&id=$fileId"
 }
 
+// MAIN ACTIVITY DENGAN SOKONGAN WEB FULLSCREEN
 class MainActivity : ComponentActivity() {
+
+    private var customView: View? = null
+    private var customViewCallback:
+        WebChromeClient.CustomViewCallback? = null
+
+    private var originalSystemUiVisibility = 0
+    private var originalRequestedOrientation =
+        ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+
+    var onWebFullscreenChanged: ((Boolean) -> Unit)? = null
+
+    fun showWebCustomView(
+        view: View,
+        callback: WebChromeClient.CustomViewCallback
+    ) {
+        if (customView != null) {
+            callback.onCustomViewHidden()
+            return
+        }
+
+        customView = view
+        customViewCallback = callback
+
+        originalSystemUiVisibility =
+            window.decorView.systemUiVisibility
+
+        originalRequestedOrientation = requestedOrientation
+
+        val decorView = window.decorView as ViewGroup
+
+        (view.parent as? ViewGroup)?.removeView(view)
+
+        decorView.addView(
+            view,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        window.decorView.systemUiVisibility =
+            (
+                View.SYSTEM_UI_FLAG_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            )
+
+        requestedOrientation =
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+
+        onWebFullscreenChanged?.invoke(true)
+    }
+
+    fun hideWebCustomView() {
+        hideWebCustomViewInternal(true)
+    }
+
+    fun hideWebCustomViewFromWeb() {
+        hideWebCustomViewInternal(false)
+    }
+
+    private fun hideWebCustomViewInternal(notifyPage: Boolean) {
+        val view = customView ?: return
+        val callback = customViewCallback
+
+        customView = null
+        customViewCallback = null
+
+        (view.parent as? ViewGroup)?.removeView(view)
+
+        window.decorView.systemUiVisibility =
+            originalSystemUiVisibility
+
+        requestedOrientation =
+            originalRequestedOrientation
+
+        onWebFullscreenChanged?.invoke(false)
+
+        if (notifyPage) {
+            callback?.onCustomViewHidden()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
             MyLiveTV()
         }
     }
+
+    override fun onDestroy() {
+        hideWebCustomViewInternal(false)
+        super.onDestroy()
+    }
 }
 
-// PAPARAN LOGO GOOGLE DRIVE
+// LOGO GOOGLE DRIVE
 @Composable
 private fun ChannelLogo(
     channel: Channel,
@@ -479,17 +529,12 @@ private fun ChannelLogo(
         mutableStateOf<Bitmap?>(null)
     }
 
-    var logoLoaded by remember(channel.name) {
-        mutableStateOf(false)
-    }
-
     val logoUrl = remember(channel.name) {
         channelLogoUrl(channel.name)
     }
 
     LaunchedEffect(logoUrl) {
         logoBitmap = null
-        logoLoaded = false
 
         if (logoUrl.isNotBlank()) {
             logoBitmap = withContext(Dispatchers.IO) {
@@ -497,8 +542,7 @@ private fun ChannelLogo(
 
                 try {
                     connection =
-                        URL(logoUrl).openConnection()
-                            as HttpURLConnection
+                        URL(logoUrl).openConnection() as HttpURLConnection
 
                     connection.instanceFollowRedirects = true
                     connection.connectTimeout = 15000
@@ -506,10 +550,8 @@ private fun ChannelLogo(
                     connection.requestMethod = "GET"
 
                     connection.setRequestProperty(
-                        "User-Agent",
-                        DEFAULT_USER_AGENT
+                        "User-Agent", DEFAULT_USER_AGENT
                     )
-
                     connection.setRequestProperty(
                         "Accept",
                         "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
@@ -535,25 +577,14 @@ private fun ChannelLogo(
                     connection?.disconnect()
                 }
             }
-
-            logoLoaded = true
-        } else {
-            logoLoaded = true
         }
     }
 
     Box(
         modifier = Modifier
             .size(size)
-            .background(
-                Color(0xFF202D43),
-                RoundedCornerShape(14.dp)
-            )
-            .border(
-                1.dp,
-                Color(0xFF344862),
-                RoundedCornerShape(14.dp)
-            ),
+            .background(Color(0xFF202D43), RoundedCornerShape(14.dp))
+            .border(1.dp, Color(0xFF344862), RoundedCornerShape(14.dp)),
         contentAlignment = Alignment.Center
     ) {
         val bitmap = logoBitmap
@@ -562,34 +593,33 @@ private fun ChannelLogo(
             Image(
                 bitmap = bitmap.asImageBitmap(),
                 contentDescription = channel.name,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(5.dp),
+                modifier = Modifier.fillMaxSize().padding(5.dp),
                 contentScale = ContentScale.Fit
             )
         } else {
             Text(
                 channelInitial(channel.name),
                 color = Color.White,
-                fontSize = if (
-                    channelInitial(channel.name).length > 6
-                ) 8.sp else 15.sp,
+                fontSize = if (channelInitial(channel.name).length > 6)
+                    8.sp else 15.sp,
                 fontWeight = FontWeight.ExtraBold
             )
         }
     }
 }
 
-// ========================================
-// WEBVIEW DENGAN ADBLOCKER
-// ========================================
-
+// WEBVIEW DENGAN ADBLOCK DAN FULLSCREEN HTML5
 @Composable
 private fun WebChannelView(
     url: String,
     modifier: Modifier = Modifier,
     onWebViewCreated: (WebView) -> Unit,
-    onStreamUrlDetected: (String) -> Unit
+    onStreamUrlDetected: (String) -> Unit,
+    onShowCustomView: (
+        View,
+        WebChromeClient.CustomViewCallback
+    ) -> Unit,
+    onHideCustomView: () -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
 
@@ -606,14 +636,10 @@ private fun WebChannelView(
                     databaseEnabled = true
                     mediaPlaybackRequiresUserGesture = false
                     loadsImagesAutomatically = true
-
-                    // KURANGKAN POP-UP
                     javaScriptCanOpenWindowsAutomatically = false
                     setSupportMultipleWindows(false)
-
                     mixedContentMode =
                         WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-
                     cacheMode = WebSettings.LOAD_DEFAULT
                     builtInZoomControls = false
                     displayZoomControls = false
@@ -622,13 +648,27 @@ private fun WebChannelView(
                 val webViewInstance = this
 
                 CookieManager.getInstance().setAcceptCookie(true)
-
                 CookieManager.getInstance().setAcceptThirdPartyCookies(
-                    webViewInstance,
-                    true
+                    webViewInstance, true
                 )
 
-                webChromeClient = WebChromeClient()
+                webChromeClient = object : WebChromeClient() {
+
+                    override fun onShowCustomView(
+                        view: View?,
+                        callback: CustomViewCallback?
+                    ) {
+                        if (view != null && callback != null) {
+                            onShowCustomView(view, callback)
+                        } else {
+                            callback?.onCustomViewHidden()
+                        }
+                    }
+
+                    override fun onHideCustomView() {
+                        onHideCustomView()
+                    }
+                }
 
                 webViewClient = object : WebViewClient() {
 
@@ -639,16 +679,12 @@ private fun WebChannelView(
 
                         val target = request?.url?.toString() ?: ""
 
-                        // SEKAT DOMAIN IKLAN
                         if (isAdUrl(target)) {
                             return blockedAdResponse()
                         }
 
-                        // KESAN PAUTAN VIDEO
                         val path = Uri.parse(target)
-                            .path
-                            ?.lowercase()
-                            ?: ""
+                            .path?.lowercase() ?: ""
 
                         if (
                             path.endsWith(".m3u8") ||
@@ -659,10 +695,7 @@ private fun WebChannelView(
                             }
                         }
 
-                        return super.shouldInterceptRequest(
-                            view,
-                            request
-                        )
+                        return super.shouldInterceptRequest(view, request)
                     }
 
                     override fun shouldOverrideUrlLoading(
@@ -673,7 +706,6 @@ private fun WebChannelView(
                         val target =
                             request?.url?.toString() ?: return false
 
-                        // SEKAT REDIRECT KE DOMAIN IKLAN
                         if (isAdUrl(target)) {
                             return true
                         }
@@ -693,7 +725,6 @@ private fun WebChannelView(
                                 )
                             } catch (_: Exception) {
                             }
-
                             true
                         }
                     }
@@ -703,7 +734,6 @@ private fun WebChannelView(
                 loadUrl(url)
             }
         },
-
         update = { view ->
             onWebViewCreated(view)
 
@@ -719,6 +749,7 @@ private fun WebChannelView(
 fun MyLiveTV() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
+    val mainActivity = context as? MainActivity
 
     val exoPlayer = remember {
         ExoPlayer.Builder(context).build()
@@ -742,11 +773,22 @@ fun MyLiveTV() {
     var loaded by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
     var fullscreen by remember { mutableStateOf(false) }
+    var webFullscreen by remember { mutableStateOf(false) }
     var webPageUrl by remember { mutableStateOf("") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     var detectedStreamUrl by remember {
         mutableStateOf("")
+    }
+
+    DisposableEffect(mainActivity) {
+        mainActivity?.onWebFullscreenChanged = { showing ->
+            webFullscreen = showing
+        }
+
+        onDispose {
+            mainActivity?.onWebFullscreenChanged = null
+        }
     }
 
     DisposableEffect(exoPlayer) {
@@ -759,7 +801,8 @@ fun MyLiveTV() {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_BUFFERING ||
+                if (
+                    playbackState == Player.STATE_BUFFERING ||
                     playbackState == Player.STATE_READY
                 ) {
                     errorMessage = ""
@@ -775,10 +818,15 @@ fun MyLiveTV() {
     }
 
     fun closeWebPlayer() {
+        if (webFullscreen) {
+            mainActivity?.hideWebCustomView()
+        }
+
         webViewRef?.stopLoading()
         webViewRef?.destroy()
         webViewRef = null
         webPageUrl = ""
+        webFullscreen = false
     }
 
     fun closePlayer() {
@@ -826,24 +874,34 @@ fun MyLiveTV() {
         refreshPlaylist()
     }
 
-    BackHandler(enabled = fullscreen || currentChannel != null) {
-        if (fullscreen) {
-            fullscreen = false
-        } else if (webPageUrl.isNotBlank()) {
-            val browser = webViewRef
+    BackHandler(
+        enabled = webFullscreen || fullscreen || currentChannel != null
+    ) {
+        when {
+            webFullscreen -> {
+                mainActivity?.hideWebCustomView()
+            }
 
-            if (browser != null && browser.canGoBack()) {
-                browser.goBack()
-            } else {
+            fullscreen -> {
+                fullscreen = false
+            }
+
+            webPageUrl.isNotBlank() -> {
+                val browser = webViewRef
+
+                if (browser != null && browser.canGoBack()) {
+                    browser.goBack()
+                } else {
+                    closePlayer()
+                }
+            }
+
+            else -> {
                 closePlayer()
             }
-        } else {
-            closePlayer()
         }
     }
 
-    // PEMILIHAN PEMAIN
-    // WEBVIEW UNTUK TUJUH SALURAN YANG DITETAPKAN
     fun playChannel(channel: Channel) {
         errorMessage = ""
         detectedStreamUrl = ""
@@ -876,8 +934,7 @@ fun MyLiveTV() {
                 exoPlayer.clearMediaItems()
 
                 val mediaSource = createChannelMediaSource(
-                    context,
-                    channel
+                    context, channel
                 )
 
                 exoPlayer.setMediaSource(mediaSource)
@@ -923,6 +980,12 @@ fun MyLiveTV() {
                         },
                         onStreamUrlDetected = {
                             detectedStreamUrl = it
+                        },
+                        onShowCustomView = { view, callback ->
+                            mainActivity?.showWebCustomView(view, callback)
+                        },
+                        onHideCustomView = {
+                            mainActivity?.hideWebCustomViewFromWeb()
                         }
                     )
                 } else {
@@ -1187,7 +1250,9 @@ fun MyLiveTV() {
                                                 RoundedCornerShape(50)
                                             )
                                     )
+
                                     Spacer(Modifier.width(6.dp))
+
                                     Text(
                                         "LIVE TV",
                                         color = Color.White,
@@ -1247,6 +1312,14 @@ fun MyLiveTV() {
                                     },
                                     onStreamUrlDetected = {
                                         detectedStreamUrl = it
+                                    },
+                                    onShowCustomView = { view, callback ->
+                                        mainActivity?.showWebCustomView(
+                                            view, callback
+                                        )
+                                    },
+                                    onHideCustomView = {
+                                        mainActivity?.hideWebCustomViewFromWeb()
                                     }
                                 )
                             } else {
