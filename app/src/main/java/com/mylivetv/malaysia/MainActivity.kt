@@ -2134,8 +2134,9 @@ fun MyLiveTV() {
     // STATE DIALOG PENGESAHAN KELUAR APLIKASI (YA / TIDAK)
     var showExitDialog by remember { mutableStateOf(false) }
 
-    // STATE INPUT NOMBOR REMOTE TV (CONTOH: TAIP 3 -> KELUAR SALURAN NO. 3)
+    // STATE INPUT NOMBOR REMOTE TV (CONTOH: TAIP 3 -> NAVIGASI KE SALURAN NO. 3)
     var numberDialBuffer by remember { mutableStateOf("") }
+    var pendingNumberNavChannel by remember { mutableStateOf<Channel?>(null) }
 
     // STATE ADD TO (FAVORITE / FOLDER) UNTUK SALURAN TV
     var channelToAddTo by remember { mutableStateOf<Channel?>(null) }
@@ -2734,6 +2735,35 @@ fun MyLiveTV() {
         }
     }
 
+    // NAVIGASI PENUH KE SALURAN MENGIKUT NOMBOR (BEKERJA KETIKA MENU TERBUKA ATAU TERTUTUP)
+    fun navigateToChannelByNumber(targetNum: Int): Boolean {
+        val matched = resolveChannelByNumber(targetNum) ?: return false
+
+        val matchesCurrentFilter = filteredChannels.any { isSameChannel(it, matched) }
+        if (!matchesCurrentFilter) {
+            if (selectedCategory != "Semua") {
+                selectedCategory = "Semua"
+                saveLastCategory(context, "Semua")
+            }
+            if (searchQuery.isNotBlank() &&
+                !matched.name.contains(searchQuery.trim(), ignoreCase = true)
+            ) {
+                searchQuery = ""
+            }
+        }
+
+        if (showPlaylistMenu) {
+            showPlaylistMenu = false
+            saveShowPlaylistMenu(context, false)
+        }
+
+        val keepDrawerOpen = showDrawer
+        playChannel(matched, closeDrawerAfter = !keepDrawerOpen)
+        pendingNumberNavChannel = matched
+        toastMessage = "📺 Saluran $targetNum: ${matched.name}"
+        return true
+    }
+
     fun handleRemoteDigitPress(digit: Int) {
         if (hasModalOpen || isSearchTypingMode) return
         if (numberDialBuffer.length >= 4) {
@@ -2748,11 +2778,7 @@ fun MyLiveTV() {
         val raw = numberDialBuffer
         numberDialBuffer = ""
         val targetNum = raw.toIntOrNull() ?: return
-        val matched = resolveChannelByNumber(targetNum)
-        if (matched != null) {
-            playChannel(matched, closeDrawerAfter = false)
-            toastMessage = "📺 Saluran $targetNum: ${matched.name}"
-        } else {
+        if (!navigateToChannelByNumber(targetNum)) {
             toastMessage = "Saluran nombor $targetNum tidak ditemui."
         }
     }
@@ -3574,6 +3600,21 @@ fun MyLiveTV() {
             filteredChannels.indexOfFirst { isSameChannel(it, cur) }
         }
         val targetFocusIndex = if (activeChannelIndex >= 0) activeChannelIndex else 0
+
+        // Segerakan skrol senarai apabila navigasi saluran melalui nombor berlaku semasa menu terbuka atau tertutup
+        LaunchedEffect(pendingNumberNavChannel, filteredChannels, showPlaylistMenu, hasModalOpen) {
+            val navTarget = pendingNumberNavChannel ?: return@LaunchedEffect
+            if (hasModalOpen || showPlaylistMenu) return@LaunchedEffect
+            val idx = filteredChannels.indexOfFirst { isSameChannel(it, navTarget) }
+            if (idx >= 0) {
+                runCatching { channelListState.animateScrollToItem(idx) }
+                if (isOverlayDrawer && showDrawer) {
+                    delay(80)
+                    runCatching { activeChannelFocusRequester.requestFocus() }
+                }
+                pendingNumberNavChannel = null
+            }
+        }
 
         // Kekalkan fokus & kedudukan skrol pada saluran sebelum yang dipadam atau yang terakhir
         LaunchedEffect(pendingPostDeleteFocusIndex, hasModalOpen, showPlaylistMenu) {
