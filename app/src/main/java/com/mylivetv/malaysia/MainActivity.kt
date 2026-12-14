@@ -1743,19 +1743,31 @@ private suspend fun probeStreamResponse(channel: Channel): StreamProbeResult? {
     }
 }
 
-private suspend fun diagnoseBrokenChannel(channel: Channel): String? {
-    val isWebOnly = webOnlyChannels.any { it.equals(channel.name, ignoreCase = true) }
+private suspend fun probePageUrlResponse(channel: Channel): StreamProbeResult? {
+    if (channel.pageUrl.isBlank()) return null
+    return probeStreamResponse(channel.copy(url = channel.pageUrl))
+}
 
+private suspend fun diagnoseBrokenChannel(channel: Channel): String? {
     if (channel.drmType.isNotBlank() && channel.licenseKey.isBlank() && channel.url.isNotBlank()) {
         return "DRM KEY"
     }
 
     if (channel.url.isBlank()) {
-        return if (isWebOnly && channel.pageUrl.isNotBlank()) null else "TIADA URL"
+        if (channel.pageUrl.isBlank()) {
+            return "TIADA URL"
+        }
+        val pageProbe = probePageUrlResponse(channel) ?: return "TIADA URL"
+        return when {
+            pageProbe.statusCode == 404 -> "WEB 404"
+            pageProbe.statusCode == -1 -> "WEB OFFLINE"
+            pageProbe.statusCode !in 200..299 -> "WEB HTTP ${pageProbe.statusCode}"
+            pageProbe.bodyPreview == "[Tiada kandungan / 0 bait]" -> "WEB KOSONG"
+            else -> null
+        }
     }
 
     val probe = probeStreamResponse(channel) ?: return "TIADA URL"
-    if (probe.isNetworkIssue) return null
 
     return when {
         probe.statusCode == 404 -> "HTTP 404"
@@ -1785,27 +1797,6 @@ private suspend fun scanPlaylistForBrokenChannels(
         .awaitAll()
         .filterNotNull()
         .toMap()
-}
-
-private fun extractShortErrorCode(error: PlaybackException): String {
-    var cause: Throwable? = error
-    while (cause != null) {
-        when (val current = cause) {
-            is HttpDataSource.InvalidResponseCodeException ->
-                return "HTTP ${current.responseCode}"
-            is UnknownHostException,
-            is ConnectException,
-            is NoRouteToHostException,
-            is SocketException ->
-                return "RANGKAIAN"
-            is SocketTimeoutException ->
-                return "TIMEOUT"
-            is ParserException ->
-                return "FORMAT"
-        }
-        cause = cause.cause
-    }
-    return if (isNetworkPlaybackError(error)) "RANGKAIAN" else "ERR ${error.errorCode}"
 }
 
 private fun formatPlaybackError(error: PlaybackException): String {
@@ -2091,33 +2082,12 @@ private fun clearDeletedChannelsForPlaylist(context: Context, playlistId: String
         .apply()
 }
 
-private fun readScannedBrokenPlaylistIds(context: Context): Set<String> {
-    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    return prefs.getStringSet("scanned_broken_playlists_once", emptySet())
-        ?.toSet()
-        ?: emptySet()
-}
-
-private fun hasScannedBrokenChannelsOnce(context: Context, playlistId: String): Boolean {
-    if (playlistId.isBlank()) return false
-    return playlistId in readScannedBrokenPlaylistIds(context)
-}
-
-private fun markPlaylistBrokenScannedOnce(context: Context, playlistId: String) {
-    if (playlistId.isBlank()) return
-    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    val updated = readScannedBrokenPlaylistIds(context).toMutableSet().apply {
-        add(playlistId)
-    }
-    prefs.edit().putStringSet("scanned_broken_playlists_once", updated).apply()
-}
-
 private fun clearPlaylistBrokenScanMark(context: Context, playlistId: String) {
     if (playlistId.isBlank()) return
     val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    val updated = readScannedBrokenPlaylistIds(context).toMutableSet().apply {
-        remove(playlistId)
-    }
+    val updated = (prefs.getStringSet("scanned_broken_playlists_once", emptySet()) ?: emptySet())
+        .toMutableSet()
+        .apply { remove(playlistId) }
     prefs.edit().putStringSet("scanned_broken_playlists_once", updated).apply()
 }
 
@@ -3285,7 +3255,7 @@ fun MyLiveTV() {
             exception = exception,
             retriedHls = retriedHls
         )
-        if (channel != null && !autoDeleteBroken) {
+        if (channel != null) {
             val key = channelDeleteKey(channel)
             if (!channelErrors.containsKey(key)) {
                 channelErrors = channelErrors + (key to shortCode)
@@ -3450,9 +3420,6 @@ fun MyLiveTV() {
     ) {
         if (sourceChannels.isEmpty()) {
             syncBrokenFolderWithList(emptyList(), emptyMap())
-            if (autoOnly) {
-                markPlaylistBrokenScannedOnce(context, playlistId)
-            }
             return
         }
         scope.launch {
@@ -3462,16 +3429,12 @@ fun MyLiveTV() {
                 val detectedMap = scanPlaylistForBrokenChannels(uniqueSourceChannels)
                 val brokenList = uniqueSourceChannels.filter { channelDeleteKey(it) in detectedMap }
 
-                if (autoOnly) {
-                    markPlaylistBrokenScannedOnce(context, playlistId)
-                }
-
-                if (autoDeleteBroken && brokenList.isNotEmpty()) {
-                    autoDeleteChannelsBatch(brokenList, playlistId)
-                } else {
-                    syncBrokenFolderWithList(brokenList, detectedMap)
-                    if (notifyUser && brokenList.isNotEmpty()) {
-                        toastMessage = "⚠ ${brokenList.size} saluran bermasalah dikumpulkan ke $BROKEN_FOLDER_NAME"
+                syncBrokenFolderWithList(brokenList, detectedMap)
+                if (notifyUser) {
+                    toastMessage = if (brokenList.isNotEmpty()) {
+                        "⚠ ${brokenList.size} saluran bermasalah dikumpulkan ke $BROKEN_FOLDER_NAME"
+                    } else {
+                        "✓ Semua saluran dapat diakses."
                     }
                 }
             } finally {
@@ -3642,16 +3605,16 @@ fun MyLiveTV() {
             recordBrokenChannel(channel, shortCode)
         }
 
-        if (channel != null && channel.url.isNotBlank() && !autoDeleteBroken) {
+        if (channel != null && channel.url.isNotBlank()) {
             scope.launch {
                 val probe = probeStreamResponse(channel) ?: return@launch
-                if (probe.isNetworkIssue) return@launch
 
                 if (currentChannel?.let { isSameChannel(it, channel) } == true &&
                     errorMessage.isNotBlank()
                 ) {
                     val refinedCode = when {
                         probe.statusCode == 404 -> "HTTP 404"
+                        probe.statusCode == -1 -> "OFFLINE"
                         probe.statusCode !in 200..299 && probe.statusCode > 0 -> "HTTP ${probe.statusCode}"
                         probe.isHtml -> "HTML"
                         probe.isJson -> "JSON"
@@ -3660,6 +3623,8 @@ fun MyLiveTV() {
                     val refinedMsg = when {
                         probe.statusCode == 404 ->
                             "${channel.name}: HTTP 404 — Pautan siaran tidak dijumpai di pelayan."
+                        probe.statusCode == -1 ->
+                            "${channel.name}: Tidak dapat diakses (${probe.bodyPreview})."
                         probe.isHtml -> {
                             val codeLabel = if (probe.statusCode > 0) "HTTP ${probe.statusCode}" else "HTML"
                             "${channel.name}: Pelayan menghantar halaman HTML ($codeLabel), bukan strim video."
@@ -3884,7 +3849,7 @@ fun MyLiveTV() {
                     message = fullMsg,
                     exception = error,
                     retriedHls = hasRetriedHls,
-                    countAsBrokenChannel = !networkError
+                    countAsBrokenChannel = true
                 )
             }
 
@@ -4268,7 +4233,7 @@ fun MyLiveTV() {
                     sourceChannels = filtered,
                     notifyUser = true,
                     playlistId = source.id,
-                    autoOnly = true
+                    autoOnly = false
                 )
 
                 if (restoreLastChannel && !showPlaylistMenu) {
@@ -7137,13 +7102,10 @@ fun MyLiveTV() {
                     ) {
                         VideoPlayerSurface(
                             modifier = Modifier.fillMaxSize(),
-                            blockPlayerFocus = showDrawer || hasModalOpen
+                            blockPlayerFocus = showDrawer
                         )
 
-                        if (currentChannel != null &&
-                            currentOpenedChannelNumber != null &&
-                            !hasModalOpen
-                        ) {
+                        if (currentChannel != null && currentOpenedChannelNumber != null) {
                             ChannelOpenBadge(
                                 channelNumber = currentOpenedChannelNumber,
                                 channelName = currentChannel!!.name,
@@ -7154,36 +7116,38 @@ fun MyLiveTV() {
                             )
                         }
 
-                        if (!showDrawer) {
+                        if (!showDrawer && currentChannel != null) {
                             Row(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
                                     .padding(10.dp),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                OverlayIconButton(
-                                    label = "☰",
-                                    onClick = { showDrawer = true }
-                                )
-                                if (currentChannel != null) {
-                                    OverlayIconButton(
-                                        label = "🔊",
-                                        active = showAudioDialog,
-                                        onClick = { openAudioOptionDialog() }
-                                    )
-                                    OverlayIconButton(
-                                        label = "CC",
-                                        active = activeSubtitleUri != null,
-                                        onClick = {
-                                            refreshSubtitleTracks(exoPlayer.currentTracks)
-                                            subtitleMessage = ""
-                                            showSubtitleDialog = true
-                                        }
-                                    )
-                                    OverlayIconButton(
-                                        label = "⛶",
-                                        onClick = { toggleFullscreen(true) }
-                                    )
+                                OverlayIconButton("☰ Senarai", active = true) {
+                                    showDrawer = true
+                                }
+                                if (webPageUrl.isBlank()) {
+                                    OverlayIconButton("🔊 Audio") {
+                                        openAudioOptionDialog()
+                                    }
+                                    OverlayIconButton("CC", active = activeSubtitleUri != null || !subtitleDisabled) {
+                                        refreshSubtitleTracks(exoPlayer.currentTracks)
+                                        subtitleMessage = ""
+                                        showSubtitleDialog = true
+                                    }
+                                }
+                                OverlayIconButton("⛶ Penuh") {
+                                    toggleFullscreen(true)
+                                }
+                            }
+                        } else if (!showDrawer) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(10.dp)
+                            ) {
+                                OverlayIconButton("☰ Senarai", active = true) {
+                                    showDrawer = true
                                 }
                             }
                         }
@@ -7195,82 +7159,74 @@ fun MyLiveTV() {
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
+                                .background(Color(0xFF0A101D))
                         )
                     } else {
-                        Box(
+                        Column(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .padding(14.dp),
-                            contentAlignment = Alignment.Center
+                                .background(Color(0xFF0A101D))
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
+                            Text(
+                                text = currentChannel?.name ?: "Tiada saluran dipilih",
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            currentPlayingProgramme?.let { prog ->
+                                Spacer(Modifier.height(3.dp))
                                 Text(
-                                    text = currentChannel?.name ?: "Mod Tontonan Penuh",
-                                    color = Color.White,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold
+                                    text = "EPG: ${prog.title}",
+                                    color = Accent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                                Text(
-                                    text = "Tekan ☰ untuk buka senarai saluran & tetapan",
-                                    color = Color(0xFF8B9BB3),
-                                    fontSize = 11.sp
-                                )
-                                var openListFocused by remember { mutableStateOf(false) }
-                                Button(
-                                    onClick = { showDrawer = true },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (openListFocused) FocusChannelBg else SelectedChannelBg
-                                    ),
-                                    modifier = Modifier
-                                        .onFocusChanged { openListFocused = it.isFocused }
-                                        .border(
-                                            width = if (openListFocused) 2.dp else 1.dp,
-                                            color = if (openListFocused) FocusChannelBorder else Accent,
-                                            shape = RoundedCornerShape(10.dp)
-                                        ),
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    Text(
-                                        "☰ BUKA SENARAI SALURAN",
-                                        color = Accent,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OverlayIconButton("☰ Senarai Saluran", active = true) {
+                                    showDrawer = true
+                                }
+                                if (currentChannel != null && webPageUrl.isBlank()) {
+                                    OverlayIconButton("🔊 Audio") {
+                                        openAudioOptionDialog()
+                                    }
+                                    OverlayIconButton("CC Sari Kata", active = activeSubtitleUri != null || !subtitleDisabled) {
+                                        refreshSubtitleTracks(exoPlayer.currentTracks)
+                                        subtitleMessage = ""
+                                        showSubtitleDialog = true
+                                    }
                                 }
                             }
                         }
                     }
                 }
             } else {
-                val drawerWidth = if (showDrawer) {
-                    (screenWidth * 0.42f).coerceIn(260.dp, 400.dp)
-                } else {
-                    0.dp
-                }
+                val drawerWidth = (screenWidth * 0.44f).coerceIn(280.dp, 460.dp)
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     VideoPlayerSurface(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(start = drawerWidth),
-                        blockPlayerFocus = showDrawer || hasModalOpen
+                        modifier = Modifier.fillMaxSize(),
+                        blockPlayerFocus = showDrawer
                     )
 
-                    if (currentChannel != null &&
-                        currentOpenedChannelNumber != null &&
-                        !hasModalOpen
-                    ) {
+                    if (currentChannel != null && currentOpenedChannelNumber != null) {
                         ChannelOpenBadge(
                             channelNumber = currentOpenedChannelNumber,
                             channelName = currentChannel!!.name,
                             visible = showChannelNumberOnOpen,
                             modifier = Modifier
                                 .align(Alignment.TopStart)
-                                .padding(start = drawerWidth + 12.dp, top = 12.dp)
+                                .padding(
+                                    start = if (showDrawer) drawerWidth + 12.dp else 14.dp,
+                                    top = 14.dp
+                                )
                         )
                     }
 
@@ -7278,33 +7234,28 @@ fun MyLiveTV() {
                         Row(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(12.dp),
+                                .padding(14.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            OverlayIconButton("☰ Senarai", active = true) {
+                                showDrawer = true
+                                showOverlayControls = true
+                            }
+                            if (currentChannel != null && webPageUrl.isBlank()) {
+                                OverlayIconButton("🔊 Audio") {
+                                    openAudioOptionDialog()
+                                }
+                                OverlayIconButton("CC", active = activeSubtitleUri != null || !subtitleDisabled) {
+                                    refreshSubtitleTracks(exoPlayer.currentTracks)
+                                    subtitleMessage = ""
+                                    showSubtitleDialog = true
+                                }
+                            }
                             OverlayIconButton(
-                                label = "☰",
-                                onClick = { showDrawer = true }
-                            )
-                            if (currentChannel != null) {
-                                OverlayIconButton(
-                                    label = "🔊",
-                                    active = showAudioDialog,
-                                    onClick = { openAudioOptionDialog() }
-                                )
-                                OverlayIconButton(
-                                    label = "CC",
-                                    active = activeSubtitleUri != null,
-                                    onClick = {
-                                        refreshSubtitleTracks(exoPlayer.currentTracks)
-                                        subtitleMessage = ""
-                                        showSubtitleDialog = true
-                                    }
-                                )
-                                OverlayIconButton(
-                                    label = if (isFullscreen) "⤢" else "⛶",
-                                    active = isFullscreen,
-                                    onClick = { toggleFullscreen(!isFullscreen) }
-                                )
+                                label = if (isFullscreen) "⤢ Normal" else "⛶ Penuh",
+                                active = isFullscreen
+                            ) {
+                                toggleFullscreen(!isFullscreen)
                             }
                         }
                     }
@@ -7314,60 +7265,35 @@ fun MyLiveTV() {
                             isOverlayDrawer = true,
                             modifier = Modifier
                                 .align(Alignment.CenterStart)
-                                .width(drawerWidth)
                                 .fillMaxHeight()
-                                .background(Color(0xE60B1220))
+                                .width(drawerWidth)
+                                .background(Color(0xE80A101D))
                                 .border(1.dp, Color(0x28FFFFFF))
                         )
-                    }
-
-                    if (showDrawer && currentChannel != null) {
-                        Column(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(12.dp)
-                                .width(156.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            AnimatedCcButton(
-                                text = "🔊 AUDIO OPTION",
-                                accentColor = Color(0xFF65E6A5),
-                                onClick = { openAudioOptionDialog() }
-                            )
-                            AnimatedCcButton(
-                                text = "💬 CC / SUBTITLE",
-                                accentColor = Accent,
-                                onClick = {
-                                    refreshSubtitleTracks(exoPlayer.currentTracks)
-                                    subtitleMessage = ""
-                                    showSubtitleDialog = true
-                                }
-                            )
-                        }
                     }
                 }
             }
 
-            if (numberDialBuffer.isNotBlank() && !hasModalOpen) {
+            if (numberDialBuffer.isNotBlank()) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = 18.dp)
-                        .background(Color(0xE80A1729), RoundedCornerShape(14.dp))
+                        .background(Color(0xEB0A1424), RoundedCornerShape(14.dp))
                         .border(1.5.dp, Accent, RoundedCornerShape(14.dp))
                         .padding(horizontal = 18.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            text = "SALURAN",
-                            color = Color(0xFF9FB0C8),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
+                            text = "NOMBOR SALURAN",
+                            color = Accent,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold
                         )
                         Text(
                             text = numberDialBuffer,
-                            color = Accent,
+                            color = Color.White,
                             fontSize = 24.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
@@ -7378,146 +7304,21 @@ fun MyLiveTV() {
             if (toastMessage.isNotBlank()) {
                 Box(
                     Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 12.dp)
-                        .background(Color(0xEE10243E), RoundedCornerShape(10.dp))
-                        .border(1.dp, Accent, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 24.dp)
+                        .background(Color(0xEB10233B), RoundedCornerShape(12.dp))
+                        .border(1.dp, Accent, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
-                    Text(
-                        toastMessage,
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Text(toastMessage, color = Color.White, fontSize = 12.sp)
                 }
             }
 
-            if (showExitDialog) {
-                var cancelExitFocused by remember { mutableStateOf(false) }
-                var confirmExitFocused by remember { mutableStateOf(false) }
-
-                AlertDialog(
-                    onDismissRequest = { showExitDialog = false },
-                    containerColor = CardBg,
-                    titleContentColor = Color.White,
-                    textContentColor = Color(0xFFD0DCEB),
-                    title = {
-                        Text("Keluar Aplikasi", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    },
-                    text = {
-                        Text("Adakah anda pasti mahu menutup MY LIVE TV?", fontSize = 12.sp)
-                    },
-                    dismissButton = {
-                        TextButton(
-                            onClick = { showExitDialog = false },
-                            modifier = Modifier
-                                .onFocusChanged { cancelExitFocused = it.isFocused }
-                                .background(
-                                    if (cancelExitFocused) FocusChannelBg else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                )
-                                .border(
-                                    if (cancelExitFocused) 1.5.dp else 0.dp,
-                                    if (cancelExitFocused) FocusChannelBorder else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                )
-                        ) {
-                            Text("Batal", color = Accent, fontWeight = FontWeight.Bold)
-                        }
-                    },
-                    confirmButton = {
-                        Button(
-                            onClick = { exitApplication() },
-                            modifier = Modifier
-                                .onFocusChanged { confirmExitFocused = it.isFocused }
-                                .border(
-                                    if (confirmExitFocused) 1.5.dp else 0.dp,
-                                    if (confirmExitFocused) FocusChannelBorder else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                ),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (confirmExitFocused) FocusChannelBg else DangerRed
-                            )
-                        ) {
-                            Text("Keluar", color = Color.White, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                )
-            }
-
-            if (showDeleteAllBrokenDialog) {
-                val brokenList = folderChannels[BROKEN_FOLDER_ID].orEmpty()
-                var cancelDelAllFocused by remember { mutableStateOf(false) }
-                var confirmDelAllFocused by remember { mutableStateOf(false) }
-
-                AlertDialog(
-                    onDismissRequest = { showDeleteAllBrokenDialog = false },
-                    containerColor = CardBg,
-                    titleContentColor = DangerRed,
-                    textContentColor = Color(0xFFD0DCEB),
-                    title = {
-                        Text(
-                            "Padam Semua Saluran Bermasalah",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    },
-                    text = {
-                        Text(
-                            "Padam sekaligus ${brokenList.size} saluran bermasalah daripada senarai aktif dan folder bermasalah?",
-                            fontSize = 12.sp
-                        )
-                    },
-                    dismissButton = {
-                        TextButton(
-                            onClick = { showDeleteAllBrokenDialog = false },
-                            modifier = Modifier
-                                .onFocusChanged { cancelDelAllFocused = it.isFocused }
-                                .background(
-                                    if (cancelDelAllFocused) FocusChannelBg else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                )
-                                .border(
-                                    if (cancelDelAllFocused) 1.5.dp else 0.dp,
-                                    if (cancelDelAllFocused) FocusChannelBorder else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                )
-                        ) {
-                            Text("Batal", color = Accent, fontWeight = FontWeight.Bold)
-                        }
-                    },
-                    confirmButton = {
-                        Button(
-                            onClick = { confirmDeleteAllBrokenChannels() },
-                            modifier = Modifier
-                                .onFocusChanged { confirmDelAllFocused = it.isFocused }
-                                .border(
-                                    if (confirmDelAllFocused) 1.5.dp else 0.dp,
-                                    if (confirmDelAllFocused) FocusChannelBorder else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                ),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (confirmDelAllFocused) FocusChannelBg else DangerRed
-                            )
-                        ) {
-                            Text("Padam Semua (${brokenList.size})", color = Color.White, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                )
-            }
-
             if (channelToAddTo != null) {
-                val targetCh = channelToAddTo!!
-                val isFav = favoriteChannels.any { isSameChannel(it, targetCh) }
-                val isInMainExtras = mainExtraChannels.any { isSameChannel(it, targetCh) }
-                val isInDefaultMain = defaultChannels.any { it.name.equals(targetCh.name, ignoreCase = true) }
-                var closeAddToFocused by remember { mutableStateOf(false) }
-                var favOptionFocused by remember { mutableStateOf(false) }
-                var mainOptionFocused by remember { mutableStateOf(false) }
-                var quickNewFolderFocused by remember { mutableStateOf(false) }
-                var quickCreateSaveFocused by remember { mutableStateOf(false) }
-                var quickCreateCancelFocused by remember { mutableStateOf(false) }
+                val targetChannel = channelToAddTo!!
+                val isFav = favoriteChannels.any { isSameChannel(it, targetChannel) }
+                val isInMain = mainExtraChannels.any { isSameChannel(it, targetChannel) } ||
+                    defaultChannels.any { it.name.equals(targetChannel.name, ignoreCase = true) }
 
                 AlertDialog(
                     onDismissRequest = {
@@ -7525,378 +7326,158 @@ fun MyLiveTV() {
                         showQuickFolderField = false
                         quickFolderInput = ""
                     },
-                    containerColor = CardBg,
+                    containerColor = Color(0xFF101A2E),
                     titleContentColor = Color.White,
                     textContentColor = Color(0xFFD0DCEB),
                     title = {
                         Text(
-                            "Add to • ${targetCh.name}",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            "Add to • ${targetChannel.name}",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
                         )
                     },
                     text = {
                         Column(
-                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(
-                                        color = when {
-                                            favOptionFocused -> FocusChannelBg
-                                            isFav -> Color(0xFF42310E)
-                                            else -> Color(0xFF0E1829)
-                                        },
-                                        shape = RoundedCornerShape(10.dp)
-                                    )
-                                    .border(
-                                        width = if (favOptionFocused) 1.5.dp else 1.dp,
-                                        color = when {
-                                            favOptionFocused -> FocusChannelBorder
-                                            isFav -> FavoriteGold
-                                            else -> FavoriteGold.copy(alpha = 0.45f)
-                                        },
-                                        shape = RoundedCornerShape(10.dp)
-                                    )
-                                    .onFocusChanged { favOptionFocused = it.isFocused }
-                                    .focusable()
-                                    .clickable {
-                                        toggleFavorite(targetCh)
-                                        channelToAddTo = null
-                                        showQuickFolderField = false
-                                        quickFolderInput = ""
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                            Text(
+                                "Pilih destinasi untuk saluran ini:",
+                                fontSize = 11.sp,
+                                color = Color(0xFF9FB0C8)
+                            )
+
+                            AnimatedCcButton(
+                                text = if (isFav)
+                                    "★ Favorite (Sudah disimpan — tekan untuk buang)"
+                                else
+                                    "★ Favorite",
+                                accentColor = FavoriteGold
                             ) {
-                                Text(
-                                    text = if (isFav) "★ Favorite (Tersimpan)" else "☆ Favorite",
-                                    color = FavoriteGold,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = if (isFav) "✓" else "+",
-                                    color = FavoriteGold,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
+                                toggleFavorite(targetChannel)
+                                channelToAddTo = null
+                                showQuickFolderField = false
+                                quickFolderInput = ""
                             }
 
-                            if (!activePlaylist.isMain) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(
-                                            color = when {
-                                                mainOptionFocused -> FocusChannelBg
-                                                isInMainExtras || isInDefaultMain -> Color(0xFF103547)
-                                                else -> Color(0xFF0E1829)
-                                            },
-                                            shape = RoundedCornerShape(10.dp)
-                                        )
-                                        .border(
-                                            width = if (mainOptionFocused) 1.5.dp else 1.dp,
-                                            color = when {
-                                                mainOptionFocused -> FocusChannelBorder
-                                                isInMainExtras || isInDefaultMain -> Accent
-                                                else -> Accent.copy(alpha = 0.45f)
-                                            },
-                                            shape = RoundedCornerShape(10.dp)
-                                        )
-                                        .onFocusChanged { mainOptionFocused = it.isFocused }
-                                        .focusable()
-                                        .clickable {
-                                            addChannelToMainPlaylist(targetCh)
+                            AnimatedCcButton(
+                                text = if (isInMain)
+                                    "☷ $MAIN_PLAYLIST_NAME (Sudah ada dalam playlist)"
+                                else
+                                    "☷ $MAIN_PLAYLIST_NAME (Tambah ke playlist utama)",
+                                accentColor = Accent
+                            ) {
+                                addChannelToMainPlaylist(targetChannel)
+                                channelToAddTo = null
+                                showQuickFolderField = false
+                                quickFolderInput = ""
+                            }
+
+                            folders.filterNot { it.id == BROKEN_FOLDER_ID }.forEach { folder ->
+                                val insideFolder = folderChannels[folder.id]
+                                    .orEmpty()
+                                    .any { isSameChannel(it, targetChannel) }
+
+                                AnimatedCcButton(
+                                    text = if (insideFolder)
+                                        "📁 ${folder.name} (✓ Sudah ada — tekan untuk buang)"
+                                    else
+                                        "📁 ${folder.name}",
+                                    accentColor = FolderPurple
+                                ) {
+                                    toggleChannelInFolder(folder, targetChannel)
+                                    channelToAddTo = null
+                                    showQuickFolderField = false
+                                    quickFolderInput = ""
+                                }
+                            }
+
+                            AnimatedCcButton(
+                                text = if (showQuickFolderField)
+                                    "✕ Tutup Folder Baharu"
+                                else
+                                    "+ Folder Baharu",
+                                accentColor = Color(0xFF65E6A5)
+                            ) {
+                                showQuickFolderField = !showQuickFolderField
+                            }
+
+                            if (showQuickFolderField) {
+                                ClearTextField(
+                                    value = quickFolderInput,
+                                    onValueChange = { quickFolderInput = it },
+                                    placeholderText = "Nama folder baharu...",
+                                    accentColor = FolderPurple
+                                )
+                                Button(
+                                    onClick = {
+                                        val cleanFolderName = quickFolderInput.trim()
+                                        if (cleanFolderName.isNotBlank()) {
+                                            val existing = folders.firstOrNull {
+                                                it.name.equals(cleanFolderName, ignoreCase = true)
+                                            }
+                                            val targetFolder = if (existing != null) {
+                                                existing
+                                            } else {
+                                                val created = PlaylistFolder(
+                                                    id = "folder_${System.currentTimeMillis()}",
+                                                    name = cleanFolderName
+                                                )
+                                                folders = folders + created
+                                                expandedFolderIds = expandedFolderIds + created.id
+                                                saveFolders(context, folders)
+
+                                                val updatedTabs = syncedHeaderTabs + "$TAB_PREFIX_FOLDER${created.id}"
+                                                headerTabOrder = updatedTabs
+                                                saveHeaderTabOrder(context, updatedTabs)
+                                                created
+                                            }
+                                            val currentList = folderChannels[targetFolder.id].orEmpty()
+                                            if (currentList.none { isSameChannel(it, targetChannel) }) {
+                                                val updatedMap = folderChannels + (targetFolder.id to (currentList + targetChannel))
+                                                folderChannels = updatedMap
+                                                saveFolderChannels(context, updatedMap)
+                                            }
+                                            toastMessage = "✓ ${targetChannel.name} disimpan ke folder \"${targetFolder.name}\""
                                             channelToAddTo = null
                                             showQuickFolderField = false
                                             quickFolderInput = ""
                                         }
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = ButtonDefaults.buttonColors(containerColor = FolderPurple)
                                 ) {
                                     Text(
-                                        text = if (isInMainExtras || isInDefaultMain) {
-                                            "☷ $MAIN_PLAYLIST_NAME (Sudah ada)"
-                                        } else {
-                                            "☷ $MAIN_PLAYLIST_NAME"
-                                        },
-                                        color = Accent,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = if (isInMainExtras || isInDefaultMain) "✓" else "+",
-                                        color = Accent,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-                            } else if (isInMainExtras) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(
-                                            color = if (mainOptionFocused) Color(0x66FF8585) else Color(0xFF331820),
-                                            shape = RoundedCornerShape(10.dp)
-                                        )
-                                        .border(
-                                            width = if (mainOptionFocused) 1.5.dp else 1.dp,
-                                            color = if (mainOptionFocused) FocusChannelBorder else DangerRed.copy(alpha = 0.6f),
-                                            shape = RoundedCornerShape(10.dp)
-                                        )
-                                        .onFocusChanged { mainOptionFocused = it.isFocused }
-                                        .focusable()
-                                        .clickable {
-                                            removeChannelFromMainPlaylist(targetCh)
-                                            channelToAddTo = null
-                                            showQuickFolderField = false
-                                            quickFolderInput = ""
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = "☷ Keluarkan dari $MAIN_PLAYLIST_NAME",
-                                        color = DangerRed,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = "✕",
-                                        color = DangerRed,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-                            }
-
-                            if (folders.isNotEmpty()) {
-                                Text(
-                                    "FOLDER",
-                                    color = FolderPurple,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    modifier = Modifier.padding(top = 2.dp)
-                                )
-                            }
-
-                            folders.forEach { folder ->
-                                val isBrokenFolder = folder.id == BROKEN_FOLDER_ID
-                                val inFolder = folderChannels[folder.id].orEmpty()
-                                    .any { isSameChannel(it, targetCh) }
-                                var rowFocused by remember(folder.id) { mutableStateOf(false) }
-
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(
-                                            color = when {
-                                                rowFocused -> FocusChannelBg
-                                                isBrokenFolder && inFolder -> Color(0xFF471620)
-                                                inFolder -> Color(0xFF2E1E4F)
-                                                else -> Color(0xFF0E1829)
-                                            },
-                                            shape = RoundedCornerShape(10.dp)
-                                        )
-                                        .border(
-                                            width = if (rowFocused) 1.5.dp else 1.dp,
-                                            color = when {
-                                                rowFocused -> FocusChannelBorder
-                                                isBrokenFolder -> DangerRed.copy(alpha = if (inFolder) 0.9f else 0.45f)
-                                                inFolder -> FolderPurple
-                                                else -> FolderPurple.copy(alpha = 0.4f)
-                                            },
-                                            shape = RoundedCornerShape(10.dp)
-                                        )
-                                        .onFocusChanged { rowFocused = it.isFocused }
-                                        .focusable()
-                                        .clickable {
-                                            toggleChannelInFolder(folder, targetCh)
-                                            channelToAddTo = null
-                                            showQuickFolderField = false
-                                            quickFolderInput = ""
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = if (isBrokenFolder) folder.name else "📁 ${folder.name}",
-                                        color = if (isBrokenFolder) DangerRed else Color.White,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Text(
-                                        text = if (inFolder) "✓" else "+",
-                                        color = if (isBrokenFolder) DangerRed else FolderPurple,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-                            }
-
-                            if (!showQuickFolderField) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(
-                                            color = if (quickNewFolderFocused) FocusChannelBg else Color(0xFF1A1533),
-                                            shape = RoundedCornerShape(10.dp)
-                                        )
-                                        .border(
-                                            width = if (quickNewFolderFocused) 1.5.dp else 1.dp,
-                                            color = if (quickNewFolderFocused) FocusChannelBorder else FolderPurple,
-                                            shape = RoundedCornerShape(10.dp)
-                                        )
-                                        .onFocusChanged { quickNewFolderFocused = it.isFocused }
-                                        .focusable()
-                                        .clickable {
-                                            quickFolderInput = ""
-                                            showQuickFolderField = true
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center
-                                ) {
-                                    Text(
-                                        text = "+ Folder Baru & Masukkan Saluran",
-                                        color = FolderPurple,
+                                        "SIMPAN KE FOLDER BAHARU",
+                                        color = Color(0xFF0A0F1A),
                                         fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.ExtraBold
                                     )
-                                }
-                            } else {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(Color(0xFF0B1422), RoundedCornerShape(10.dp))
-                                        .border(1.dp, FolderPurple.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
-                                        .padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    ClearTextField(
-                                        value = quickFolderInput,
-                                        onValueChange = { quickFolderInput = it },
-                                        placeholderText = "Nama folder baharu...",
-                                        accentColor = FolderPurple
-                                    )
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Button(
-                                            onClick = {
-                                                val name = quickFolderInput.trim()
-                                                if (name.isNotBlank()) {
-                                                    val existing = folders.firstOrNull {
-                                                        it.name.equals(name, ignoreCase = true)
-                                                    }
-                                                    val targetFolder = existing ?: PlaylistFolder(
-                                                        id = "folder_${System.currentTimeMillis()}",
-                                                        name = name
-                                                    ).also { created ->
-                                                        folders = folders + created
-                                                        expandedFolderIds = expandedFolderIds + created.id
-                                                        saveFolders(context, folders)
-                                                        val updatedTabs = syncedHeaderTabs + "$TAB_PREFIX_FOLDER${created.id}"
-                                                        headerTabOrder = updatedTabs
-                                                        saveHeaderTabOrder(context, updatedTabs)
-                                                    }
-
-                                                    val currentList = folderChannels[targetFolder.id].orEmpty()
-                                                    if (currentList.none { isSameChannel(it, targetCh) }) {
-                                                        val updatedMap = folderChannels + (targetFolder.id to (currentList + targetCh))
-                                                        folderChannels = updatedMap
-                                                        saveFolderChannels(context, updatedMap)
-                                                    }
-                                                    toastMessage = "✓ ${targetCh.name} disimpan ke folder \"${targetFolder.name}\""
-                                                    channelToAddTo = null
-                                                    showQuickFolderField = false
-                                                    quickFolderInput = ""
-                                                }
-                                            },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .onFocusChanged { quickCreateSaveFocused = it.isFocused }
-                                                .border(
-                                                    width = if (quickCreateSaveFocused) 1.5.dp else 0.dp,
-                                                    color = if (quickCreateSaveFocused) FocusChannelBorder else Color.Transparent,
-                                                    shape = RoundedCornerShape(8.dp)
-                                                ),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = if (quickCreateSaveFocused) FocusChannelBg else FolderPurple
-                                            ),
-                                            shape = RoundedCornerShape(8.dp)
-                                        ) {
-                                            Text("Simpan", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                        TextButton(
-                                            onClick = {
-                                                showQuickFolderField = false
-                                                quickFolderInput = ""
-                                            },
-                                            modifier = Modifier
-                                                .onFocusChanged { quickCreateCancelFocused = it.isFocused }
-                                                .background(
-                                                    if (quickCreateCancelFocused) FocusChannelBg else Color.Transparent,
-                                                    RoundedCornerShape(8.dp)
-                                                )
-                                                .border(
-                                                    if (quickCreateCancelFocused) 1.5.dp else 0.dp,
-                                                    if (quickCreateCancelFocused) FocusChannelBorder else Color.Transparent,
-                                                    RoundedCornerShape(8.dp)
-                                                )
-                                        ) {
-                                            Text("Batal", color = Color(0xFF9FB0C8), fontSize = 11.sp)
-                                        }
-                                    }
                                 }
                             }
                         }
                     },
-                    confirmButton = {
+                    confirmButton = {},
+                    dismissButton = {
                         TextButton(
                             onClick = {
                                 channelToAddTo = null
                                 showQuickFolderField = false
                                 quickFolderInput = ""
-                            },
-                            modifier = Modifier
-                                .onFocusChanged { closeAddToFocused = it.isFocused }
-                                .background(
-                                    if (closeAddToFocused) FocusChannelBg else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                )
-                                .border(
-                                    if (closeAddToFocused) 1.5.dp else 0.dp,
-                                    if (closeAddToFocused) FocusChannelBorder else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                )
+                            }
                         ) {
-                            Text("Tutup", color = Accent, fontWeight = FontWeight.Bold)
+                            Text("Batal", color = Color(0xFF9FB0C8))
                         }
                     }
                 )
             }
 
             if (showCreateFolderDialog) {
-                var cancelCreateFolderFocused by remember { mutableStateOf(false) }
-                var confirmCreateFolderFocused by remember { mutableStateOf(false) }
-
                 AlertDialog(
                     onDismissRequest = { showCreateFolderDialog = false },
-                    containerColor = CardBg,
+                    containerColor = Color(0xFF101A2E),
                     titleContentColor = Color.White,
                     textContentColor = Color(0xFFD0DCEB),
                     title = {
@@ -7907,7 +7488,7 @@ fun MyLiveTV() {
                             ClearTextField(
                                 value = newFolderName,
                                 onValueChange = { newFolderName = it },
-                                placeholderText = "Contoh: Sukan HD, Filem, Keluarga",
+                                placeholderText = "Contoh: Sukan, Hiburan, IPTV VIP",
                                 accentColor = FolderPurple
                             )
                             if (folderMessage.isNotBlank()) {
@@ -7915,55 +7496,30 @@ fun MyLiveTV() {
                             }
                         }
                     },
-                    dismissButton = {
-                        TextButton(
-                            onClick = { showCreateFolderDialog = false },
-                            modifier = Modifier
-                                .onFocusChanged { cancelCreateFolderFocused = it.isFocused }
-                                .background(
-                                    if (cancelCreateFolderFocused) FocusChannelBg else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                )
-                                .border(
-                                    if (cancelCreateFolderFocused) 1.5.dp else 0.dp,
-                                    if (cancelCreateFolderFocused) FocusChannelBorder else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                )
-                        ) {
-                            Text("Batal", color = Accent)
-                        }
-                    },
                     confirmButton = {
                         Button(
                             onClick = { createFolder() },
-                            modifier = Modifier
-                                .onFocusChanged { confirmCreateFolderFocused = it.isFocused }
-                                .border(
-                                    if (confirmCreateFolderFocused) 1.5.dp else 0.dp,
-                                    if (confirmCreateFolderFocused) FocusChannelBorder else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                ),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (confirmCreateFolderFocused) FocusChannelBg else FolderPurple
-                            )
+                            colors = ButtonDefaults.buttonColors(containerColor = FolderPurple)
                         ) {
-                            Text("Cipta", fontWeight = FontWeight.Bold)
+                            Text("Cipta", color = Color(0xFF0A0F1A), fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showCreateFolderDialog = false }) {
+                            Text("Batal", color = Color(0xFF9FB0C8))
                         }
                     }
                 )
             }
 
             if (editingFolder != null) {
-                var cancelEditFolderFocused by remember { mutableStateOf(false) }
-                var saveEditFolderFocused by remember { mutableStateOf(false) }
-
                 AlertDialog(
                     onDismissRequest = { editingFolder = null },
-                    containerColor = CardBg,
+                    containerColor = Color(0xFF101A2E),
                     titleContentColor = Color.White,
                     textContentColor = Color(0xFFD0DCEB),
                     title = {
-                        Text("Ubah Nama Folder", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text("Edit Nama Folder", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     },
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -7978,408 +7534,292 @@ fun MyLiveTV() {
                             }
                         }
                     },
-                    dismissButton = {
-                        TextButton(
-                            onClick = { editingFolder = null },
-                            modifier = Modifier
-                                .onFocusChanged { cancelEditFolderFocused = it.isFocused }
-                                .background(
-                                    if (cancelEditFolderFocused) FocusChannelBg else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                )
-                                .border(
-                                    if (cancelEditFolderFocused) 1.5.dp else 0.dp,
-                                    if (cancelEditFolderFocused) FocusChannelBorder else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                )
-                        ) {
-                            Text("Batal", color = Accent)
-                        }
-                    },
                     confirmButton = {
                         Button(
                             onClick = { saveEditedFolder() },
-                            modifier = Modifier
-                                .onFocusChanged { saveEditFolderFocused = it.isFocused }
-                                .border(
-                                    if (saveEditFolderFocused) 1.5.dp else 0.dp,
-                                    if (saveEditFolderFocused) FocusChannelBorder else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                ),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (saveEditFolderFocused) FocusChannelBg else FolderPurple
-                            )
+                            colors = ButtonDefaults.buttonColors(containerColor = FolderPurple)
                         ) {
-                            Text("Simpan", fontWeight = FontWeight.Bold)
+                            Text("Simpan", color = Color(0xFF0A0F1A), fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { editingFolder = null }) {
+                            Text("Batal", color = Color(0xFF9FB0C8))
                         }
                     }
                 )
             }
 
             if (showExportDialog) {
-                var closeExportFocused by remember { mutableStateOf(false) }
-
                 AlertDialog(
                     onDismissRequest = { showExportDialog = false },
-                    containerColor = CardBg,
+                    containerColor = Color(0xFF101A2E),
                     titleContentColor = Color.White,
                     textContentColor = Color(0xFFD0DCEB),
                     title = {
-                        Text("Export Playlist / Favorite (.m3u)", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text("Export Playlist (.m3u)", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     },
                     text = {
                         Column(
-                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                "Pilih senarai yang mahu dieksport sebagai fail M3U:",
-                                color = Color(0xFF9FB0C8),
-                                fontSize = 11.sp
+                                "Pilih playlist, folder atau senarai Favorite untuk dieksport ke fail .m3u:",
+                                fontSize = 11.sp,
+                                color = Color(0xFF9FB0C8)
                             )
 
-                            var favExportDialogFocused by remember { mutableStateOf(false) }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(
-                                        if (favExportDialogFocused) FocusChannelBg else Color(0xFF0E1829),
-                                        RoundedCornerShape(10.dp)
-                                    )
-                                    .border(
-                                        if (favExportDialogFocused) 1.5.dp else 1.dp,
-                                        if (favExportDialogFocused) FocusChannelBorder else FavoriteGold.copy(alpha = 0.55f),
-                                        RoundedCornerShape(10.dp)
-                                    )
-                                    .onFocusChanged { favExportDialogFocused = it.isFocused }
-                                    .focusable()
-                                    .clickable { exportFavoritePlaylist() }
-                                    .padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                            AnimatedCcButton(
+                                text = "★ Favorite (${favoriteChannels.size} saluran)",
+                                accentColor = FavoriteGold
                             ) {
-                                Text(
-                                    "★ Favorite (${favoriteChannels.size} saluran)",
-                                    color = FavoriteGold,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text("⇩ M3U", color = FavoriteGold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                exportFavoritePlaylist()
                             }
 
                             folders.forEach { folder ->
                                 val fCount = folderChannels[folder.id]?.size ?: 0
-                                var fExportDialogFocused by remember(folder.id) { mutableStateOf(false) }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(
-                                            if (fExportDialogFocused) FocusChannelBg else Color(0xFF1A1533),
-                                            RoundedCornerShape(10.dp)
-                                        )
-                                        .border(
-                                            if (fExportDialogFocused) 1.5.dp else 1.dp,
-                                            if (fExportDialogFocused) FocusChannelBorder else FolderPurple.copy(alpha = 0.55f),
-                                            RoundedCornerShape(10.dp)
-                                        )
-                                        .onFocusChanged { fExportDialogFocused = it.isFocused }
-                                        .focusable()
-                                        .clickable { exportFolderChannels(folder) }
-                                        .padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                AnimatedCcButton(
+                                    text = "${if (folder.id == BROKEN_FOLDER_ID) "⚠" else "📁"} ${folder.name} ($fCount saluran)",
+                                    accentColor = if (folder.id == BROKEN_FOLDER_ID) DangerRed else FolderPurple
                                 ) {
-                                    Text(
-                                        if (folder.id == BROKEN_FOLDER_ID) {
-                                            "${folder.name} ($fCount saluran)"
-                                        } else {
-                                            "📁 ${folder.name} ($fCount saluran)"
-                                        },
-                                        color = if (folder.id == BROKEN_FOLDER_ID) DangerRed else FolderPurple,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Text(
-                                        "⇩ M3U",
-                                        color = if (folder.id == BROKEN_FOLDER_ID) DangerRed else FolderPurple,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    exportFolderChannels(folder)
                                 }
                             }
 
                             playlists.forEach { source ->
-                                var pExportDialogFocused by remember(source.id) { mutableStateOf(false) }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(
-                                            if (pExportDialogFocused) FocusChannelBg else Color(0xFF0E1829),
-                                            RoundedCornerShape(10.dp)
-                                        )
-                                        .border(
-                                            if (pExportDialogFocused) 1.5.dp else 1.dp,
-                                            if (pExportDialogFocused) FocusChannelBorder else Accent.copy(alpha = 0.45f),
-                                            RoundedCornerShape(10.dp)
-                                        )
-                                        .onFocusChanged { pExportDialogFocused = it.isFocused }
-                                        .focusable()
-                                        .clickable { exportPlaylistSource(source) }
-                                        .padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                AnimatedCcButton(
+                                    text = "☷ ${source.name}",
+                                    accentColor = Accent
                                 ) {
-                                    Text(
-                                        "☷ ${source.name}",
-                                        color = Color.White,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Text("⇩ M3U", color = Accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    exportPlaylistSource(source)
                                 }
                             }
                         }
                     },
-                    confirmButton = {
-                        TextButton(
-                            onClick = { showExportDialog = false },
-                            modifier = Modifier
-                                .onFocusChanged { closeExportFocused = it.isFocused }
-                                .background(
-                                    if (closeExportFocused) FocusChannelBg else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                )
-                                .border(
-                                    if (closeExportFocused) 1.5.dp else 0.dp,
-                                    if (closeExportFocused) FocusChannelBorder else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                )
-                        ) {
-                            Text("Tutup", color = Accent, fontWeight = FontWeight.Bold)
+                    confirmButton = {},
+                    dismissButton = {
+                        TextButton(onClick = { showExportDialog = false }) {
+                            Text("Tutup", color = Color(0xFF9FB0C8))
                         }
                     }
                 )
             }
 
             if (channelToDelete != null) {
-                var cancelDelFocused by remember { mutableStateOf(false) }
-                var confirmDelFocused by remember { mutableStateOf(false) }
-
+                val target = channelToDelete!!
                 AlertDialog(
                     onDismissRequest = { cancelDeleteChannel() },
-                    containerColor = CardBg,
+                    containerColor = Color(0xFF101A2E),
                     titleContentColor = Color.White,
                     textContentColor = Color(0xFFD0DCEB),
                     title = {
-                        Text("Padam Saluran", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Padam Saluran?",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     },
                     text = {
-                        val targetName = channelToDelete!!.name
-                        val msg = when {
-                            showFavorites -> "Padam \"$targetName\" daripada senarai Favorite?"
-                            activeFolderId == BROKEN_FOLDER_ID ->
-                                "Padam \"$targetName\" daripada senarai saluran & folder bermasalah?"
-                            activeFolderId != null -> {
-                                val fName = folders.firstOrNull { it.id == activeFolderId }?.name ?: "folder"
-                                "Keluarkan \"$targetName\" daripada folder \"$fName\"?"
-                            }
-                            else -> "Padam \"$targetName\" daripada ${activePlaylist.name}?"
-                        }
-                        Text(msg, fontSize = 12.sp)
-                    },
-                    dismissButton = {
-                        TextButton(
-                            onClick = { cancelDeleteChannel() },
-                            modifier = Modifier
-                                .onFocusChanged { cancelDelFocused = it.isFocused }
-                                .background(
-                                    if (cancelDelFocused) FocusChannelBg else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                )
-                                .border(
-                                    if (cancelDelFocused) 1.5.dp else 0.dp,
-                                    if (cancelDelFocused) FocusChannelBorder else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                )
-                        ) {
-                            Text("Batal", color = Accent, fontWeight = FontWeight.Bold)
-                        }
+                        Text(
+                            when {
+                                showFavorites ->
+                                    "Buang \"${target.name}\" daripada senarai Favorite?"
+                                activeFolderId == BROKEN_FOLDER_ID ->
+                                    "Padam \"${target.name}\" daripada senarai saluran & saluran bermasalah?"
+                                activeFolderId != null -> {
+                                    val fname = folders.firstOrNull { it.id == activeFolderId }?.name ?: "Folder"
+                                    "Keluarkan \"${target.name}\" daripada folder \"$fname\"?"
+                                }
+                                else ->
+                                    "Padam \"${target.name}\" daripada ${activePlaylist.name}?"
+                            },
+                            fontSize = 12.sp
+                        )
                     },
                     confirmButton = {
                         Button(
                             onClick = { confirmDeleteChannel() },
-                            modifier = Modifier
-                                .onFocusChanged { confirmDelFocused = it.isFocused }
-                                .border(
-                                    if (confirmDelFocused) 1.5.dp else 0.dp,
-                                    if (confirmDelFocused) FocusChannelBorder else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                ),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (confirmDelFocused) FocusChannelBg else DangerRed
-                            )
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3261E))
                         ) {
                             Text("Padam", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { cancelDeleteChannel() }) {
+                            Text("Batal", color = Color(0xFF9FB0C8))
+                        }
+                    }
+                )
+            }
+
+            if (showDeleteAllBrokenDialog) {
+                val brokenCount = folderChannels[BROKEN_FOLDER_ID]?.size ?: 0
+                AlertDialog(
+                    onDismissRequest = { showDeleteAllBrokenDialog = false },
+                    containerColor = Color(0xFF101A2E),
+                    titleContentColor = Color.White,
+                    textContentColor = Color(0xFFD0DCEB),
+                    title = {
+                        Text(
+                            "Padam Semua Saluran Bermasalah?",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    text = {
+                        Text(
+                            "Semua $brokenCount saluran bermasalah yang dikesan akan dipadam daripada senarai saluran dan dikosongkan daripada $BROKEN_FOLDER_NAME.",
+                            fontSize = 12.sp
+                        )
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = { confirmDeleteAllBrokenChannels() },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3261E))
+                        ) {
+                            Text("Padam Semua ($brokenCount)", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showDeleteAllBrokenDialog = false }) {
+                            Text("Batal", color = Color(0xFF9FB0C8))
                         }
                     }
                 )
             }
 
             if (showAddDialog) {
-                var cancelAddPlFocused by remember { mutableStateOf(false) }
-                var saveAddPlFocused by remember { mutableStateOf(false) }
-
                 AlertDialog(
                     onDismissRequest = { showAddDialog = false },
-                    containerColor = CardBg,
+                    containerColor = Color(0xFF101A2E),
                     titleContentColor = Color.White,
                     textContentColor = Color(0xFFD0DCEB),
                     title = {
-                        Text("Tambah Playlist / EPG", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Tambah Playlist / EPG",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     },
                     text = {
                         Column(
-                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             ClearTextField(
                                 value = newPlaylistName,
                                 onValueChange = { newPlaylistName = it },
-                                placeholderText = "Nama playlist / EPG (pilihan jika URL diisi)"
+                                placeholderText = "Nama playlist (contoh: Malaysia IPTV)"
                             )
                             ClearTextField(
                                 value = newPlaylistUrl,
                                 onValueChange = { newPlaylistUrl = it },
-                                placeholderText = "URL M3U atau pautan Google Drive (pilihan jika ada EPG)"
+                                placeholderText = "URL M3U atau Google Drive (pilihan jika isi EPG)"
                             )
                             ClearTextField(
                                 value = newPlaylistEpgUrl,
                                 onValueChange = { newPlaylistEpgUrl = it },
                                 placeholderText = "URL XMLTV EPG (.xml / .xml.gz) — pilihan",
-                                accentColor = Accent
+                                accentColor = Color(0xFF65E6A5)
                             )
-
-                            if (folders.isNotEmpty()) {
+                            if (folders.filterNot { it.id == BROKEN_FOLDER_ID }.isNotEmpty()) {
                                 Text(
-                                    "Masukkan ke folder (pilihan):",
-                                    color = FolderPurple,
+                                    "Folder (Pilihan):",
                                     fontSize = 10.sp,
+                                    color = FolderPurple,
                                     fontWeight = FontWeight.Bold
                                 )
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     item {
-                                        val sel = newPlaylistFolderId.isBlank()
-                                        var chipFoc by remember { mutableStateOf(false) }
+                                        val selected = newPlaylistFolderId.isBlank()
                                         Box(
                                             modifier = Modifier
                                                 .background(
-                                                    if (chipFoc) FocusChannelBg else if (sel) SelectedChannelBg else Color(0xFF0D1B2E),
+                                                    if (selected) SelectedChannelBg else CardBg,
                                                     RoundedCornerShape(8.dp)
                                                 )
                                                 .border(
                                                     1.dp,
-                                                    if (chipFoc) FocusChannelBorder else if (sel) Accent else Color(0x33FFFFFF),
+                                                    if (selected) Accent else Color(0x33FFFFFF),
                                                     RoundedCornerShape(8.dp)
                                                 )
-                                                .onFocusChanged { chipFoc = it.isFocused }
-                                                .focusable()
                                                 .clickable { newPlaylistFolderId = "" }
-                                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                                                .padding(horizontal = 10.dp, vertical = 6.dp)
                                         ) {
                                             Text("Tiada Folder", color = Color.White, fontSize = 10.sp)
                                         }
                                     }
-                                    items(folders.filterNot { it.id == BROKEN_FOLDER_ID }, key = { "add_f_${it.id}" }) { f ->
-                                        val sel = newPlaylistFolderId == f.id
-                                        var chipFoc by remember(f.id) { mutableStateOf(false) }
+                                    items(folders.filterNot { it.id == BROKEN_FOLDER_ID }) { folder ->
+                                        val selected = newPlaylistFolderId == folder.id
                                         Box(
                                             modifier = Modifier
                                                 .background(
-                                                    if (chipFoc) FocusChannelBg else if (sel) Color(0xFF392363) else Color(0xFF0D1B2E),
+                                                    if (selected) Color(0xFF392363) else CardBg,
                                                     RoundedCornerShape(8.dp)
                                                 )
                                                 .border(
                                                     1.dp,
-                                                    if (chipFoc) FocusChannelBorder else if (sel) FolderPurple else Color(0x33FFFFFF),
+                                                    if (selected) FolderPurple else Color(0x33FFFFFF),
                                                     RoundedCornerShape(8.dp)
                                                 )
-                                                .onFocusChanged { chipFoc = it.isFocused }
-                                                .focusable()
-                                                .clickable { newPlaylistFolderId = f.id }
-                                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                                                .clickable { newPlaylistFolderId = folder.id }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp)
                                         ) {
-                                            Text("📁 ${f.name}", color = FolderPurple, fontSize = 10.sp)
+                                            Text("📁 ${folder.name}", color = FolderPurple, fontSize = 10.sp)
                                         }
                                     }
                                 }
                             }
-
                             if (playlistMessage.isNotBlank()) {
                                 Text(playlistMessage, color = DangerRed, fontSize = 11.sp)
                             }
                         }
                     },
-                    dismissButton = {
-                        TextButton(
-                            onClick = { showAddDialog = false },
-                            modifier = Modifier
-                                .onFocusChanged { cancelAddPlFocused = it.isFocused }
-                                .background(
-                                    if (cancelAddPlFocused) FocusChannelBg else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                )
-                                .border(
-                                    if (cancelAddPlFocused) 1.5.dp else 0.dp,
-                                    if (cancelAddPlFocused) FocusChannelBorder else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                )
-                        ) {
-                            Text("Batal", color = Accent)
-                        }
-                    },
                     confirmButton = {
                         Button(
                             onClick = { addPlaylist() },
-                            modifier = Modifier
-                                .onFocusChanged { saveAddPlFocused = it.isFocused }
-                                .border(
-                                    if (saveAddPlFocused) 1.5.dp else 0.dp,
-                                    if (saveAddPlFocused) FocusChannelBorder else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                ),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (saveAddPlFocused) FocusChannelBg else Color(0xFF087B59)
-                            )
+                            colors = ButtonDefaults.buttonColors(containerColor = Accent)
                         ) {
-                            Text("Simpan", fontWeight = FontWeight.Bold)
+                            Text("Simpan", color = Color(0xFF061326), fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showAddDialog = false }) {
+                            Text("Batal", color = Color(0xFF9FB0C8))
                         }
                     }
                 )
             }
 
             if (editingPlaylist != null) {
-                val target = editingPlaylist!!
-                var cancelEditPlFocused by remember { mutableStateOf(false) }
-                var saveEditPlFocused by remember { mutableStateOf(false) }
-
                 AlertDialog(
                     onDismissRequest = { editingPlaylist = null },
-                    containerColor = CardBg,
+                    containerColor = Color(0xFF101A2E),
                     titleContentColor = Color.White,
                     textContentColor = Color(0xFFD0DCEB),
                     title = {
-                        Text("Ubah Playlist & EPG", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            if (editingPlaylist!!.isMain)
+                                "Tetapan ${editingPlaylist!!.name}"
+                            else
+                                "Edit Playlist",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     },
                     text = {
                         Column(
-                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (!target.isMain) {
+                            if (!editingPlaylist!!.isMain) {
                                 ClearTextField(
                                     value = editPlaylistName,
                                     onValueChange = { editPlaylistName = it },
@@ -8387,18 +7827,23 @@ fun MyLiveTV() {
                                 )
                             } else {
                                 Text(
-                                    "Playlist: ${target.name} (Asal)",
+                                    "Playlist asal utama (URL M3U asal dikunci)",
                                     color = Color(0xFF9FB0C8),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontSize = 11.sp
                                 )
                             }
 
-                            if (!target.isMain && !isLocalEditing) {
+                            if (!isLocalEditing && !editingPlaylist!!.isMain) {
                                 ClearTextField(
                                     value = editPlaylistUrl,
                                     onValueChange = { editPlaylistUrl = it },
-                                    placeholderText = "URL M3U atau Google Drive (pilihan jika ada EPG)"
+                                    placeholderText = "URL M3U atau Google Drive (pilihan jika isi EPG)"
+                                )
+                            } else if (isLocalEditing) {
+                                Text(
+                                    "Fail M3U tempatan (URL dikunci)",
+                                    color = Color(0xFF9FB0C8),
+                                    fontSize = 11.sp
                                 )
                             }
 
@@ -8406,59 +7851,53 @@ fun MyLiveTV() {
                                 value = editPlaylistEpgUrl,
                                 onValueChange = { editPlaylistEpgUrl = it },
                                 placeholderText = "URL XMLTV EPG (.xml / .xml.gz) — pilihan",
-                                accentColor = Accent
+                                accentColor = Color(0xFF65E6A5)
                             )
 
-                            if (folders.isNotEmpty()) {
+                            if (folders.filterNot { it.id == BROKEN_FOLDER_ID }.isNotEmpty()) {
                                 Text(
                                     "Folder:",
-                                    color = FolderPurple,
                                     fontSize = 10.sp,
+                                    color = FolderPurple,
                                     fontWeight = FontWeight.Bold
                                 )
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     item {
-                                        val sel = editPlaylistFolderId.isBlank()
-                                        var chipFoc by remember { mutableStateOf(false) }
+                                        val selected = editPlaylistFolderId.isBlank()
                                         Box(
                                             modifier = Modifier
                                                 .background(
-                                                    if (chipFoc) FocusChannelBg else if (sel) SelectedChannelBg else Color(0xFF0D1B2E),
+                                                    if (selected) SelectedChannelBg else CardBg,
                                                     RoundedCornerShape(8.dp)
                                                 )
                                                 .border(
                                                     1.dp,
-                                                    if (chipFoc) FocusChannelBorder else if (sel) Accent else Color(0x33FFFFFF),
+                                                    if (selected) Accent else Color(0x33FFFFFF),
                                                     RoundedCornerShape(8.dp)
                                                 )
-                                                .onFocusChanged { chipFoc = it.isFocused }
-                                                .focusable()
                                                 .clickable { editPlaylistFolderId = "" }
-                                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                                                .padding(horizontal = 10.dp, vertical = 6.dp)
                                         ) {
                                             Text("Tiada Folder", color = Color.White, fontSize = 10.sp)
                                         }
                                     }
-                                    items(folders.filterNot { it.id == BROKEN_FOLDER_ID }, key = { "edit_f_${it.id}" }) { f ->
-                                        val sel = editPlaylistFolderId == f.id
-                                        var chipFoc by remember(f.id) { mutableStateOf(false) }
+                                    items(folders.filterNot { it.id == BROKEN_FOLDER_ID }) { folder ->
+                                        val selected = editPlaylistFolderId == folder.id
                                         Box(
                                             modifier = Modifier
                                                 .background(
-                                                    if (chipFoc) FocusChannelBg else if (sel) Color(0xFF392363) else Color(0xFF0D1B2E),
+                                                    if (selected) Color(0xFF392363) else CardBg,
                                                     RoundedCornerShape(8.dp)
                                                 )
                                                 .border(
                                                     1.dp,
-                                                    if (chipFoc) FocusChannelBorder else if (sel) FolderPurple else Color(0x33FFFFFF),
+                                                    if (selected) FolderPurple else Color(0x33FFFFFF),
                                                     RoundedCornerShape(8.dp)
                                                 )
-                                                .onFocusChanged { chipFoc = it.isFocused }
-                                                .focusable()
-                                                .clickable { editPlaylistFolderId = f.id }
-                                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                                                .clickable { editPlaylistFolderId = folder.id }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp)
                                         ) {
-                                            Text("📁 ${f.name}", color = FolderPurple, fontSize = 10.sp)
+                                            Text("📁 ${folder.name}", color = FolderPurple, fontSize = 10.sp)
                                         }
                                     }
                                 }
@@ -8469,210 +7908,159 @@ fun MyLiveTV() {
                             }
                         }
                     },
-                    dismissButton = {
-                        TextButton(
-                            onClick = { editingPlaylist = null },
-                            modifier = Modifier
-                                .onFocusChanged { cancelEditPlFocused = it.isFocused }
-                                .background(
-                                    if (cancelEditPlFocused) FocusChannelBg else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                )
-                                .border(
-                                    if (cancelEditPlFocused) 1.5.dp else 0.dp,
-                                    if (cancelEditPlFocused) FocusChannelBorder else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                )
-                        ) {
-                            Text("Batal", color = Accent)
-                        }
-                    },
                     confirmButton = {
                         Button(
                             onClick = { saveEditedPlaylist() },
-                            modifier = Modifier
-                                .onFocusChanged { saveEditPlFocused = it.isFocused }
-                                .border(
-                                    if (saveEditPlFocused) 1.5.dp else 0.dp,
-                                    if (saveEditPlFocused) FocusChannelBorder else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                ),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (saveEditPlFocused) FocusChannelBg else Accent
-                            )
+                            colors = ButtonDefaults.buttonColors(containerColor = Accent)
                         ) {
-                            Text("Simpan", color = Color.Black, fontWeight = FontWeight.Bold)
+                            Text("Simpan", color = Color(0xFF061326), fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { editingPlaylist = null }) {
+                            Text("Batal", color = Color(0xFF9FB0C8))
+                        }
+                    }
+                )
+            }
+
+            if (showAudioDialog) {
+                AlertDialog(
+                    onDismissRequest = { showAudioDialog = false },
+                    containerColor = Color(0xFF101A2E),
+                    titleContentColor = Color.White,
+                    textContentColor = Color(0xFFD0DCEB),
+                    title = {
+                        Text(
+                            "Pilihan Trek Audio • ${currentChannel?.name ?: "Siaran"}",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    text = {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AnimatedCcButton(
+                                text = "🔊 Audio Automatik / Lalai Strim",
+                                accentColor = Accent
+                            ) {
+                                audioAuto()
+                            }
+
+                            if (availableAudioTracks.isNotEmpty()) {
+                                Text(
+                                    "Trek Audio Dikesan (${availableAudioTracks.size}):",
+                                    fontSize = 10.sp,
+                                    color = Accent,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                availableAudioTracks.forEach { track ->
+                                    val isSelected = track.id == selectedAudioTrackId
+                                    val buttonText = buildString {
+                                        append(if (isSelected) "✓ " else "🎵 ")
+                                        append(track.label)
+                                        if (track.detail.isNotBlank()) {
+                                            append(" [${track.detail}]")
+                                        }
+                                    }
+                                    AnimatedCcButton(
+                                        text = buttonText,
+                                        accentColor = if (isSelected) Color(0xFF65E6A5) else Accent
+                                    ) {
+                                        selectAudioTrack(track)
+                                    }
+                                }
+                            }
+
+                            if (audioMessage.isNotBlank()) {
+                                Text(
+                                    text = audioMessage,
+                                    color = FavoriteGold,
+                                    fontSize = 10.5.sp
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {},
+                    dismissButton = {
+                        TextButton(onClick = { showAudioDialog = false }) {
+                            Text("Tutup", color = Color(0xFF9FB0C8))
                         }
                     }
                 )
             }
 
             if (showSubtitleDialog) {
-                var subAutoFocused by remember { mutableStateOf(false) }
-                var subOffFocused by remember { mutableStateOf(false) }
-                var subPickFileFocused by remember { mutableStateOf(false) }
-                var subApplyUrlFocused by remember { mutableStateOf(false) }
-                var subCloseFocused by remember { mutableStateOf(false) }
-
                 AlertDialog(
                     onDismissRequest = { showSubtitleDialog = false },
-                    containerColor = CardBg,
+                    containerColor = Color(0xFF101A2E),
                     titleContentColor = Color.White,
                     textContentColor = Color(0xFFD0DCEB),
                     title = {
-                        Text("CC / Sari Kata", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Sari Kata (CC) • ${currentChannel?.name ?: "Siaran"}",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     },
                     text = {
                         Column(
-                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            AnimatedCcButton(
+                                text = if (subtitleDisabled) "✓ Matikan Sari Kata (Off)" else "Matikan Sari Kata (Off)",
+                                accentColor = if (subtitleDisabled) Color(0xFF65E6A5) else DangerRed
                             ) {
-                                val autoSelected = !subtitleDisabled && selectedSubtitleTrackId.isBlank()
-                                Button(
-                                    onClick = { subtitleAuto() },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .onFocusChanged { subAutoFocused = it.isFocused }
-                                        .border(
-                                            width = if (subAutoFocused) 1.5.dp else 0.dp,
-                                            color = if (subAutoFocused) FocusChannelBorder else Color.Transparent,
-                                            shape = RoundedCornerShape(8.dp)
-                                        ),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = when {
-                                            subAutoFocused -> FocusChannelBg
-                                            autoSelected -> SelectedChannelBg
-                                            else -> Color(0xFF1A283E)
-                                        }
-                                    ),
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Text(
-                                        "Automatik",
-                                        color = if (autoSelected || subAutoFocused) Accent else Color.White,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
+                                subtitleOff()
+                            }
 
-                                Button(
-                                    onClick = { subtitleOff() },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .onFocusChanged { subOffFocused = it.isFocused }
-                                        .border(
-                                            width = if (subOffFocused) 1.5.dp else 0.dp,
-                                            color = if (subOffFocused) FocusChannelBorder else Color.Transparent,
-                                            shape = RoundedCornerShape(8.dp)
-                                        ),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = when {
-                                            subOffFocused -> FocusChannelBg
-                                            subtitleDisabled -> Color(0xFF471620)
-                                            else -> Color(0xFF1A283E)
-                                        }
-                                    ),
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Text(
-                                        "Off",
-                                        color = if (subtitleDisabled) DangerRed else Color.White,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
+                            AnimatedCcButton(
+                                text = if (!subtitleDisabled && selectedSubtitleTrackId.isBlank() && activeSubtitleUri == null)
+                                    "✓ Sari Kata Automatik (Auto)"
+                                else
+                                    "Sari Kata Automatik (Auto)",
+                                accentColor = Accent
+                            ) {
+                                subtitleAuto()
                             }
 
                             if (availableSubtitleTracks.isNotEmpty()) {
                                 Text(
-                                    "Trek Sari Kata Dikesan (${availableSubtitleTracks.size}):",
-                                    color = Accent,
+                                    "Bahasa / Trek Sari Kata Dikesan (${availableSubtitleTracks.size}):",
                                     fontSize = 10.sp,
-                                    fontWeight = FontWeight.ExtraBold
+                                    color = Accent,
+                                    fontWeight = FontWeight.Bold
                                 )
                                 availableSubtitleTracks.forEach { track ->
-                                    val isSelected = !subtitleDisabled && selectedSubtitleTrackId == track.id
-                                    var trackFocused by remember(track.id) { mutableStateOf(false) }
-
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(
-                                                color = when {
-                                                    trackFocused -> FocusChannelBg
-                                                    isSelected -> SelectedChannelBg
-                                                    else -> Color(0xFF0E1829)
-                                                },
-                                                shape = RoundedCornerShape(9.dp)
-                                            )
-                                            .border(
-                                                width = if (trackFocused) 1.5.dp else 1.dp,
-                                                color = when {
-                                                    trackFocused -> FocusChannelBorder
-                                                    isSelected -> Accent
-                                                    else -> Color(0x33FFFFFF)
-                                                },
-                                                shape = RoundedCornerShape(9.dp)
-                                            )
-                                            .onFocusChanged { trackFocused = it.isFocused }
-                                            .focusable()
-                                            .clickable { selectSubtitleTrack(track) }
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    val isSelected = !subtitleDisabled && track.id == selectedSubtitleTrackId
+                                    AnimatedCcButton(
+                                        text = if (isSelected) "✓ ${track.label}" else "💬 ${track.label}",
+                                        accentColor = if (isSelected) Color(0xFF65E6A5) else Accent
                                     ) {
-                                        Text(
-                                            text = track.label,
-                                            color = Color.White,
-                                            fontSize = 11.sp,
-                                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        if (isSelected) {
-                                            Text(
-                                                text = "✓",
-                                                color = Accent,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.ExtraBold
-                                            )
-                                        }
+                                        selectSubtitleTrack(track)
                                     }
                                 }
                             } else {
                                 Text(
-                                    "Tiada trek CC/sari kata terbina dalam pada strim semasa. Anda boleh pilih fail atau masukkan URL .srt / .vtt.",
-                                    color = Color(0xFF9FB0C8),
-                                    fontSize = 10.5.sp
+                                    "Tiada trek sari kata dalaman dikesan pada strim ini. Anda boleh pilih fail .srt/.vtt atau masukkan URL sari kata di bawah.",
+                                    fontSize = 10.sp,
+                                    color = Color(0xFF9FB0C8)
                                 )
                             }
 
-                            Button(
-                                onClick = {
-                                    subtitleFilePickerLauncher.launch(arrayOf("*/*"))
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .onFocusChanged { subPickFileFocused = it.isFocused }
-                                    .border(
-                                        width = if (subPickFileFocused) 1.5.dp else 0.dp,
-                                        color = if (subPickFileFocused) FocusChannelBorder else Color.Transparent,
-                                        shape = RoundedCornerShape(8.dp)
-                                    ),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (subPickFileFocused) FocusChannelBg else Color(0xFF17617D)
-                                ),
-                                shape = RoundedCornerShape(8.dp)
+                            AnimatedCcButton(
+                                text = "📂 Pilih Fail Sari Kata (.srt / .vtt)",
+                                accentColor = FolderPurple
                             ) {
-                                Text(
-                                    "📂 Pilih Fail Sari Kata (.srt / .vtt)",
-                                    color = Color.White,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                subtitleMessage = ""
+                                subtitleFilePickerLauncher.launch(arrayOf("*/*"))
                             }
 
                             ClearTextField(
@@ -8683,22 +8071,12 @@ fun MyLiveTV() {
 
                             Button(
                                 onClick = { applyExternalSubtitle() },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .onFocusChanged { subApplyUrlFocused = it.isFocused }
-                                    .border(
-                                        width = if (subApplyUrlFocused) 1.5.dp else 0.dp,
-                                        color = if (subApplyUrlFocused) FocusChannelBorder else Color.Transparent,
-                                        shape = RoundedCornerShape(8.dp)
-                                    ),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (subApplyUrlFocused) FocusChannelBg else Accent
-                                ),
-                                shape = RoundedCornerShape(8.dp)
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = Accent)
                             ) {
                                 Text(
-                                    "Muatkan URL Sari Kata",
-                                    color = Color.Black,
+                                    "Muat URL Sari Kata",
+                                    color = Color(0xFF061326),
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -8709,158 +8087,45 @@ fun MyLiveTV() {
                             }
                         }
                     },
-                    confirmButton = {
-                        TextButton(
-                            onClick = { showSubtitleDialog = false },
-                            modifier = Modifier
-                                .onFocusChanged { subCloseFocused = it.isFocused }
-                                .background(
-                                    if (subCloseFocused) FocusChannelBg else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                )
-                                .border(
-                                    if (subCloseFocused) 1.5.dp else 0.dp,
-                                    if (subCloseFocused) FocusChannelBorder else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                )
-                        ) {
-                            Text("Tutup", color = Accent, fontWeight = FontWeight.Bold)
+                    confirmButton = {},
+                    dismissButton = {
+                        TextButton(onClick = { showSubtitleDialog = false }) {
+                            Text("Batal", color = Color(0xFF9FB0C8))
                         }
                     }
                 )
             }
 
-            if (showAudioDialog) {
-                var audioAutoFocused by remember { mutableStateOf(false) }
-                var audioCloseFocused by remember { mutableStateOf(false) }
-
+            if (showExitDialog) {
                 AlertDialog(
-                    onDismissRequest = { showAudioDialog = false },
-                    containerColor = CardBg,
+                    onDismissRequest = { showExitDialog = false },
+                    containerColor = Color(0xFF101A2E),
                     titleContentColor = Color.White,
                     textContentColor = Color(0xFFD0DCEB),
                     title = {
-                        Text("Pilihan Audio", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Keluar Aplikasi?",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     },
                     text = {
-                        Column(
-                            modifier = Modifier.verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Button(
-                                onClick = { audioAuto() },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .onFocusChanged { audioAutoFocused = it.isFocused }
-                                    .border(
-                                        width = if (audioAutoFocused) 1.5.dp else 0.dp,
-                                        color = if (audioAutoFocused) FocusChannelBorder else Color.Transparent,
-                                        shape = RoundedCornerShape(8.dp)
-                                    ),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (audioAutoFocused) FocusChannelBg else SelectedChannelBg
-                                ),
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Text(
-                                    "🔊 Audio Automatik (Lalai Strim)",
-                                    color = Color(0xFF65E6A5),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-
-                            if (availableAudioTracks.isNotEmpty()) {
-                                Text(
-                                    "Trek Audio Dikesan (${availableAudioTracks.size}):",
-                                    color = Color(0xFF65E6A5),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-
-                                availableAudioTracks.forEach { track ->
-                                    val isSelected = selectedAudioTrackId == track.id
-                                    var trackFocused by remember(track.id) { mutableStateOf(false) }
-
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(
-                                                color = when {
-                                                    trackFocused -> FocusChannelBg
-                                                    isSelected -> Color(0xFF0E3D36)
-                                                    else -> Color(0xFF0E1829)
-                                                },
-                                                shape = RoundedCornerShape(9.dp)
-                                            )
-                                            .border(
-                                                width = if (trackFocused) 1.5.dp else 1.dp,
-                                                color = when {
-                                                    trackFocused -> FocusChannelBorder
-                                                    isSelected -> Color(0xFF65E6A5)
-                                                    else -> Color(0x33FFFFFF)
-                                                },
-                                                shape = RoundedCornerShape(9.dp)
-                                            )
-                                            .onFocusChanged { trackFocused = it.isFocused }
-                                            .focusable()
-                                            .clickable { selectAudioTrack(track) }
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = track.label,
-                                                color = Color.White,
-                                                fontSize = 11.sp,
-                                                fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium
-                                            )
-                                            if (track.detail.isNotBlank()) {
-                                                Text(
-                                                    text = track.detail,
-                                                    color = Color(0xFF9FB0C8),
-                                                    fontSize = 9.5.sp
-                                                )
-                                            }
-                                        }
-                                        if (isSelected) {
-                                            Text(
-                                                text = "✓",
-                                                color = Color(0xFF65E6A5),
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.ExtraBold
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (audioMessage.isNotBlank()) {
-                                Text(
-                                    text = audioMessage,
-                                    color = Color(0xFF9FB0C8),
-                                    fontSize = 10.5.sp
-                                )
-                            }
-                        }
+                        Text(
+                            "Adakah anda pasti mahu menutup MY LIVE TV sepenuhnya?",
+                            fontSize = 12.sp
+                        )
                     },
                     confirmButton = {
-                        TextButton(
-                            onClick = { showAudioDialog = false },
-                            modifier = Modifier
-                                .onFocusChanged { audioCloseFocused = it.isFocused }
-                                .background(
-                                    if (audioCloseFocused) FocusChannelBg else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                )
-                                .border(
-                                    if (audioCloseFocused) 1.5.dp else 0.dp,
-                                    if (audioCloseFocused) FocusChannelBorder else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                )
+                        Button(
+                            onClick = { exitApplication() },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3261E))
                         ) {
-                            Text("Tutup", color = Accent, fontWeight = FontWeight.Bold)
+                            Text("Ya, Keluar", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showExitDialog = false }) {
+                            Text("Batal", color = Color(0xFF9FB0C8))
                         }
                     }
                 )
