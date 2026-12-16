@@ -7317,8 +7317,6 @@ fun MyLiveTV() {
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    }
-
                                     OverlayIconButton(
                                         label = "☰ MENU",
                                         onClick = { showDrawer = true }
@@ -7369,8 +7367,6 @@ fun MyLiveTV() {
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    }
-
                                     OverlayIconButton(
                                         label = "CC",
                                         active = activeSubtitleUri != null ||
