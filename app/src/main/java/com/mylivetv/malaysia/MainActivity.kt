@@ -820,7 +820,7 @@ private fun detectChannelCategory(
     }
 }
 
-private private fun extractGoogleDriveFolderId(rawUrl: String): String {
+private fun extractGoogleDriveFolderId(rawUrl: String): String {
     val patterns = listOf(
         Regex("""drive\.google\.com/drive/(?:u/\d+/)?folders/([a-zA-Z0-9_-]+)""", RegexOption.IGNORE_CASE),
         Regex("""drive\.google\.com/(?:open|drive)/\?id=([a-zA-Z0-9_-]+)""", RegexOption.IGNORE_CASE)
@@ -1249,7 +1249,7 @@ private fun parseM3U(content: String): List<Channel> {
                 ).find(line)?.groupValues?.getOrNull(1)?.trim().orEmpty()
 
                 val chnoTag = Regex(
-                    "(?:tvg-chno|channel-number)\\s*=\\s*\"?(\d+)\"?",
+                    """(?:tvg-chno|channel-number)\s*=\s*"?([0-9]+)"?""",
                     RegexOption.IGNORE_CASE
                 ).find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
 
