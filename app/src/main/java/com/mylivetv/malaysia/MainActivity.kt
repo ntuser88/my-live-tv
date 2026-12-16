@@ -164,6 +164,7 @@ private const val DEFAULT_USER_AGENT =
         "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
 private const val PREFS_NAME = "my_live_tv_playlists"
+private const val PREF_MAIN_PLAYLIST_DELETED = "main_playlist_deleted"
 
 private const val BROKEN_FOLDER_ID = "folder_broken_channels"
 private const val BROKEN_FOLDER_NAME = "⚠ Faulty"
@@ -2346,6 +2347,15 @@ private fun readAutoDeleteBroken(context: Context): Boolean {
         .getBoolean("auto_delete_broken", false)
 }
 
+private fun readMainPlaylistDeleted(context: Context): Boolean =
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .getBoolean(PREF_MAIN_PLAYLIST_DELETED, false)
+
+private fun saveMainPlaylistDeleted(context: Context, deleted: Boolean) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .edit().putBoolean(PREF_MAIN_PLAYLIST_DELETED, deleted).apply()
+}
+
 private fun readSavedPlaylists(
     context: Context
 ): List<PlaylistSource> {
@@ -3016,6 +3026,10 @@ fun MyLiveTV() {
     var playlists by remember {
         mutableStateOf(readSavedPlaylists(context))
     }
+    var mainPlaylistDeleted by remember { mutableStateOf(readMainPlaylistDeleted(context)) }
+    var visiblePlaylists = remember(playlists, mainPlaylistDeleted) {
+        playlists.filterNot { mainPlaylistDeleted && it.isMain }
+    }
     var activePlaylist by remember {
         val savedId = readActivePlaylistId(context)
         val initial = playlists.firstOrNull { it.id == savedId }
@@ -3538,8 +3552,8 @@ fun MyLiveTV() {
     }
 
     val validFolderIds = remember(folders) { folders.map { it.id }.toSet() }
-    val ungroupedPlaylists = remember(playlists, validFolderIds) {
-        playlists.filter { it.folderId.isBlank() || it.folderId !in validFolderIds }
+    val ungroupedPlaylists = remember(visiblePlaylists, validFolderIds) {
+        visiblePlaylists.filter { it.folderId.isBlank() || it.folderId !in validFolderIds }
     }
     val syncedHeaderTabs = remember(headerTabOrder, folders, ungroupedPlaylists) {
         syncHeaderTabOrder(headerTabOrder, folders, ungroupedPlaylists)
@@ -4955,7 +4969,17 @@ fun MyLiveTV() {
     }
 
     fun deletePlaylist(source: PlaylistSource) {
-        if (source.isMain) return
+        if (source.isMain) {
+            saveMainPlaylistDeleted(context, true)
+            mainPlaylistDeleted = true
+            val updatedTabs = syncedHeaderTabs.filterNot { it == "${TAB_PREFIX_PLAYLIST}${source.id}" }
+            headerTabOrder = updatedTabs
+            saveHeaderTabOrder(context, updatedTabs)
+            val alternative = playlists.firstOrNull { !it.isMain }
+            if (activePlaylist.id == source.id && alternative != null) selectPlaylist(alternative)
+            toastMessage = "Playlist Main dipadam daripada senarai."
+            return
+        }
 
         if (source.url.startsWith("local://")) {
             val file = File(context.filesDir, source.url.removePrefix("local://"))
@@ -4972,7 +4996,7 @@ fun MyLiveTV() {
         saveHeaderTabOrder(context, updatedTabs)
 
         if (activePlaylist.id == source.id) {
-            selectPlaylist(playlists.first())
+            selectPlaylist(playlists.firstOrNull { it.id != source.id } ?: playlists.first())
         } else {
             toastMessage = "Playlist dipadam."
         }
@@ -5436,7 +5460,7 @@ fun MyLiveTV() {
                 Text("✎", color = Accent, fontSize = 12.sp)
             }
 
-            if (!source.isMain) {
+            {
                 Spacer(Modifier.width(6.dp))
 
                 Box(
@@ -6114,7 +6138,7 @@ fun MyLiveTV() {
                                 val folder = folders.firstOrNull { it.id == folderId }
                                 if (folder != null) {
                                     val isBrokenFolder = folder.id == BROKEN_FOLDER_ID
-                                    val folderPlaylists = playlists.filter { it.folderId == folder.id }
+                                    val folderPlaylists = visiblePlaylists.filter { it.folderId == folder.id }
                                     val savedChCount = folderChannels[folder.id]?.size ?: 0
                                     val isFolderSelected = !showFavorites && activeFolderId == folder.id
                                     val isExpanded = folder.id in expandedFolderIds
@@ -7930,7 +7954,7 @@ fun MyLiveTV() {
                     buildSet {
                         add("fav")
                         userFolders.forEach { add("folder_${it.id}") }
-                        playlists.forEach { add("playlist_${it.id}") }
+                        visiblePlaylists.forEach { add("playlist_${it.id}") }
                     }
                 }
                 val selectedCount = selectedExportKeys.size
@@ -8075,7 +8099,7 @@ fun MyLiveTV() {
                                 }
                             }
 
-                            playlists.forEach { source ->
+                            visiblePlaylists.forEach { source ->
                                 val isCurrent = source.id == activePlaylist.id
                                 val countText = if (isCurrent) "${channels.size} saluran" else "Playlist"
                                 val key = "playlist_${source.id}"
