@@ -3163,6 +3163,7 @@ fun MyLiveTV() {
     }
     var showDrawer by remember { mutableStateOf(true) }
     var showOverlayControls by remember { mutableStateOf(true) }
+    var overlayControlInteraction by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     var isSearchTypingMode by remember { mutableStateOf(false) }
 
@@ -3664,6 +3665,11 @@ fun MyLiveTV() {
         }
     }
 
+    fun revealPlayerOverlayControls() {
+        showOverlayControls = true
+        overlayControlInteraction++
+    }
+
     fun toggleFullscreen(enable: Boolean = !isFullscreen) {
         isFullscreen = enable
         if (enable) showDrawer = false
@@ -3784,9 +3790,9 @@ fun MyLiveTV() {
         }
     }
 
-    LaunchedEffect(showOverlayControls, showDrawer, currentChannel) {
+    LaunchedEffect(showOverlayControls, showDrawer, currentChannel, overlayControlInteraction) {
         if (showOverlayControls && !showDrawer && currentChannel != null) {
-            delay(4000)
+            delay(20_000L)
             showOverlayControls = false
         }
     }
@@ -5088,7 +5094,7 @@ fun MyLiveTV() {
                             pass = PointerEventPass.Initial
                         )
                         if (!blockPlayerFocus) {
-                            showOverlayControls = true
+                            revealPlayerOverlayControls()
                         }
                     }
                 }
@@ -5120,7 +5126,7 @@ fun MyLiveTV() {
                             showOverlayControls = true
                         },
                         onUserInteraction = {
-                            showOverlayControls = true
+                            revealPlayerOverlayControls()
                         },
                         onNumberKeyPressed = { digit ->
                             handleRemoteDigitPress(digit)
@@ -5988,6 +5994,36 @@ fun MyLiveTV() {
                         tint = if (showPlaylistMenu || settingFocused) Accent else Color.White,
                         modifier = Modifier.size(16.dp)
                     )
+                }
+
+                if (!isOverlayDrawer) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .background(
+                                color = if (closeDrawerFocused) Color(0x66FF8585) else Color(0x990A1220),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = if (closeDrawerFocused) FocusChannelBorder else Color(0x55FF8585),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .onFocusChanged { closeDrawerFocused = it.isFocused }
+                            .focusable()
+                            .clickable {
+                                closeSearchKeyboard(focusSearchButton = false)
+                                showDrawer = false
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "✕",
+                            color = if (closeDrawerFocused) Color.White else DangerRed,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
                 }
 
                 if (isOverlayDrawer) {
