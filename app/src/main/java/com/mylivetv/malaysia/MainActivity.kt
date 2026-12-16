@@ -2479,7 +2479,11 @@ class MainActivity : ComponentActivity() {
                 View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
-            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+            // Kekalkan status bar tersembunyi dalam mod potret dan landskap.
+            window.decorView.systemUiVisibility =
+                View.SYSTEM_UI_FLAG_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
@@ -2552,6 +2556,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        setAppFullscreen(false)
         setContent { MyLiveTV() }
     }
 
@@ -7309,7 +7314,7 @@ fun MyLiveTV() {
                                 Row(
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
-                                        .padding(top = 34.dp, end = 10.dp),
+                                        .padding(top = 4.dp, end = 10.dp),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -7391,7 +7396,7 @@ fun MyLiveTV() {
                                 Row(
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
-                                        .padding(top = 34.dp, end = 8.dp),
+                                        .padding(top = 4.dp, end = 8.dp),
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -7433,13 +7438,13 @@ fun MyLiveTV() {
                                     )
 
                                     OverlayIconButton(
-                                        label = "🔊 AUDIO",
+                                        label = "🔊",
                                         active = selectedAudioTrackId.isNotBlank(),
                                         onClick = { openAudioOptionDialog() }
                                     )
 
                                     OverlayIconButton(
-                                        label = "⛶ FULL",
+                                        label = "⛶",
                                         onClick = { toggleFullscreen(true) }
                                     )
                                 }
@@ -7481,7 +7486,7 @@ fun MyLiveTV() {
                             Row(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(top = 12.dp, end = 12.dp),
+                                    .padding(top = 4.dp, end = 12.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
