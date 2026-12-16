@@ -5464,6 +5464,7 @@ fun MyLiveTV() {
     @Composable
     fun ChannelAndPlaylistPanel(
         isOverlayDrawer: Boolean,
+        showLandscapeCloseButton: Boolean = false,
         modifier: Modifier
     ) {
         var tvFocused by remember { mutableStateOf(false) }
@@ -5996,7 +5997,7 @@ fun MyLiveTV() {
                     )
                 }
 
-                if (!isOverlayDrawer) {
+                if (showLandscapeCloseButton && !isOverlayDrawer) {
                     Box(
                         modifier = Modifier
                             .size(34.dp)
@@ -7292,6 +7293,7 @@ fun MyLiveTV() {
                     Row(modifier = Modifier.fillMaxSize()) {
                         ChannelAndPlaylistPanel(
                             isOverlayDrawer = false,
+                            showLandscapeCloseButton = true,
                             modifier = Modifier
                                 .width((screenMaxWidth * 0.42f).coerceIn(292.dp, 432.dp))
                                 .fillMaxHeight()
@@ -7307,17 +7309,6 @@ fun MyLiveTV() {
                                 blockPlayerFocus = false
                             )
 
-                            if (currentChannel != null && currentOpenedChannelNumber != null) {
-                                ChannelOpenBadge(
-                                    channelNumber = currentOpenedChannelNumber,
-                                    channelName = currentChannel!!.name,
-                                    visible = showChannelNumberOnOpen && !showOverlayControls,
-                                    modifier = Modifier
-                                        .align(Alignment.TopStart)
-                                        .padding(10.dp)
-                                )
-                            }
-
                             if (currentChannel != null && showOverlayControls) {
                                 Row(
                                     modifier = Modifier
@@ -7326,31 +7317,12 @@ fun MyLiveTV() {
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    if (currentOpenedChannelNumber != null) {
-                                        Box(
-                                            modifier = Modifier
-                                                .background(
-                                                    Color(0xCC091829),
-                                                    RoundedCornerShape(10.dp)
-                                                )
-                                                .border(
-                                                    1.dp,
-                                                    Accent.copy(alpha = 0.7f),
-                                                    RoundedCornerShape(10.dp)
-                                                )
-                                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = "CH ${currentOpenedChannelNumber}",
-                                                color = Accent,
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                        }
                                     }
+
+                                    OverlayIconButton(
+                                        label = "☰ MENU",
+                                        onClick = { showDrawer = true }
+                                    )
 
                                     OverlayIconButton(
                                         label = "CC",
@@ -7389,17 +7361,6 @@ fun MyLiveTV() {
                                 blockPlayerFocus = false
                             )
 
-                            if (currentChannel != null && currentOpenedChannelNumber != null) {
-                                ChannelOpenBadge(
-                                    channelNumber = currentOpenedChannelNumber,
-                                    channelName = currentChannel!!.name,
-                                    visible = showChannelNumberOnOpen && !showOverlayControls,
-                                    modifier = Modifier
-                                        .align(Alignment.TopStart)
-                                        .padding(8.dp)
-                                )
-                            }
-
                             if (currentChannel != null && showOverlayControls) {
                                 Row(
                                     modifier = Modifier
@@ -7408,30 +7369,6 @@ fun MyLiveTV() {
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    if (currentOpenedChannelNumber != null) {
-                                        Box(
-                                            modifier = Modifier
-                                                .background(
-                                                    Color(0xCC091829),
-                                                    RoundedCornerShape(10.dp)
-                                                )
-                                                .border(
-                                                    1.dp,
-                                                    Accent.copy(alpha = 0.7f),
-                                                    RoundedCornerShape(10.dp)
-                                                )
-                                                .padding(horizontal = 7.dp, vertical = 5.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = "CH ${currentOpenedChannelNumber}",
-                                                color = Accent,
-                                                fontSize = 9.5.sp,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                        }
                                     }
 
                                     OverlayIconButton(
@@ -7478,17 +7415,6 @@ fun MyLiveTV() {
                             modifier = Modifier.fillMaxSize(),
                             blockPlayerFocus = showDrawer
                         )
-
-                        if (currentChannel != null && currentOpenedChannelNumber != null) {
-                            ChannelOpenBadge(
-                                channelNumber = currentOpenedChannelNumber,
-                                channelName = currentChannel!!.name,
-                                visible = showChannelNumberOnOpen && !showOverlayControls && !showDrawer,
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(12.dp)
-                            )
-                        }
 
                         if (!showDrawer && showOverlayControls) {
                             Row(
