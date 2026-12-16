@@ -5635,7 +5635,7 @@ fun MyLiveTV() {
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "📺 TV",
+                        text = "📺",
                         color = Color.White,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
@@ -6014,6 +6014,7 @@ fun MyLiveTV() {
                             .clickable {
                                 closeSearchKeyboard(focusSearchButton = false)
                                 showDrawer = false
+                                toggleFullscreen(true)
                             },
                         contentAlignment = Alignment.Center
                     ) {
@@ -6026,35 +6027,6 @@ fun MyLiveTV() {
                     }
                 }
 
-                if (isOverlayDrawer) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .background(
-                                color = if (closeDrawerFocused) Color(0x66FF8585) else Color(0x990A1220),
-                                shape = RoundedCornerShape(10.dp)
-                            )
-                            .border(
-                                width = 1.dp,
-                                color = if (closeDrawerFocused) FocusChannelBorder else Color(0x55FF8585),
-                                shape = RoundedCornerShape(10.dp)
-                            )
-                            .onFocusChanged { closeDrawerFocused = it.isFocused }
-                            .focusable()
-                            .clickable {
-                                closeSearchKeyboard(focusSearchButton = false)
-                                showDrawer = false
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "✕",
-                            color = if (closeDrawerFocused) Color.White else DangerRed,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-                }
             }
 
             if (!showPlaylistMenu) {
@@ -7321,7 +7293,7 @@ fun MyLiveTV() {
                         ChannelAndPlaylistPanel(
                             isOverlayDrawer = false,
                             modifier = Modifier
-                                .width((screenMaxWidth * 0.40f).coerceIn(280.dp, 420.dp))
+                                .width((screenMaxWidth * 0.42f).coerceIn(292.dp, 432.dp))
                                 .fillMaxHeight()
                         )
 
