@@ -5460,27 +5460,25 @@ fun MyLiveTV() {
                 Text("✎", color = Accent, fontSize = 12.sp)
             }
 
-            {
-                Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(6.dp))
 
-                Box(
-                    modifier = Modifier
-                        .background(
-                            if (delMiniFocused) Color(0x66FF8585) else Color(0xFF331820),
+            Box(
+                modifier = Modifier
+                    .background(
+                        if (delMiniFocused) Color(0x66FF8585) else Color(0xFF331820),
                             RoundedCornerShape(6.dp)
                         )
-                        .border(
-                            if (delMiniFocused) 1.5.dp else 1.dp,
-                            if (delMiniFocused) FocusChannelBorder else Color(0x44FF8585),
-                            RoundedCornerShape(6.dp)
-                        )
-                        .onFocusChanged { delMiniFocused = it.isFocused }
-                        .focusable()
-                        .clickable { deletePlaylist(source) }
-                        .padding(horizontal = 7.dp, vertical = 4.dp)
-                ) {
-                    Text("✕", color = DangerRed, fontSize = 12.sp)
-                }
+                    .border(
+                        if (delMiniFocused) 1.5.dp else 1.dp,
+                        if (delMiniFocused) FocusChannelBorder else Color(0x44FF8585),
+                        RoundedCornerShape(6.dp)
+                    )
+                    .onFocusChanged { delMiniFocused = it.isFocused }
+                    .focusable()
+                    .clickable { deletePlaylist(source) }
+                    .padding(horizontal = 7.dp, vertical = 4.dp)
+            ) {
+                Text("✕", color = DangerRed, fontSize = 12.sp)
             }
         }
     }
