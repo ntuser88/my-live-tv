@@ -3676,14 +3676,6 @@ fun MyLiveTV() {
         mainActivity?.setAppFullscreen(enable)
     }
 
-    fun openFullscreenDrawer() {
-        // Kekalkan keadaan fullscreen semasa membuka menu dalam paparan landskap.
-        isFullscreen = true
-        mainActivity?.setAppFullscreen(true)
-        showDrawer = true
-        revealPlayerOverlayControls()
-    }
-
     fun toggleFavorite(channel: Channel) {
         val exists = favoriteChannels.any { isSameChannel(it, channel) }
         val updated = if (exists) {
@@ -7430,7 +7422,7 @@ fun MyLiveTV() {
                             ) {
                                 OverlayIconButton(
                                     label = "☰ MENU",
-                                    onClick = { openFullscreenDrawer() }
+                                    onClick = { toggleFullscreen(false) }
                                 )
 
                                 if (currentChannel != null) {
