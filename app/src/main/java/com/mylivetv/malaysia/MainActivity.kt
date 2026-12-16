@@ -3790,8 +3790,8 @@ fun MyLiveTV() {
         }
     }
 
-    LaunchedEffect(showOverlayControls, showDrawer, currentChannel, overlayControlInteraction) {
-        if (showOverlayControls && !showDrawer && currentChannel != null) {
+    LaunchedEffect(showOverlayControls, showDrawer, currentChannel, overlayControlInteraction, isFullscreen) {
+        if (showOverlayControls && currentChannel != null && (!isFullscreen || !showDrawer)) {
             delay(20_000L)
             showOverlayControls = false
         }
