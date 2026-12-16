@@ -7424,32 +7424,6 @@ fun MyLiveTV() {
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                if (currentChannel != null && currentOpenedChannelNumber != null) {
-                                    Box(
-                                        modifier = Modifier
-                                            .background(
-                                                Color(0xCC091829),
-                                                RoundedCornerShape(10.dp)
-                                            )
-                                            .border(
-                                                1.dp,
-                                                Accent.copy(alpha = 0.7f),
-                                                RoundedCornerShape(10.dp)
-                                            )
-                                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = "CH ${currentOpenedChannelNumber}",
-                                            color = Accent,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
-                                }
-
                                 OverlayIconButton(
                                     label = "☰ MENU",
                                     onClick = { showDrawer = true }
