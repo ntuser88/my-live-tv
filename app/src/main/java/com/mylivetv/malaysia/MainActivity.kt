@@ -7286,7 +7286,13 @@ fun MyLiveTV() {
 
             Box(modifier = Modifier.fillMaxSize()) {
                 BackHandler(enabled = !hasModalOpen) {
-                    showExitDialog = true
+                    if (isFullscreen) {
+                        // Tekan Back pertama: keluar fullscreen sahaja.
+                        toggleFullscreen(false)
+                    } else {
+                        // Tekan Back seterusnya: minta pengesahan keluar aplikasi.
+                        showExitDialog = true
+                    }
                 }
 
                 // Paparan asas hanya aktif apabila bukan fullscreen.
