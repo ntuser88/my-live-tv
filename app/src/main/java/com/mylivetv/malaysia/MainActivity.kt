@@ -3183,6 +3183,7 @@ fun MyLiveTV() {
     var showDriveFolderDialog by remember { mutableStateOf(false) }
     var driveFolderUrl by remember { mutableStateOf("") }
     var driveFolderFiles by remember { mutableStateOf(emptyList<DrivePlaylistFile>()) }
+    var selectedDriveFileIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var driveFolderLoading by remember { mutableStateOf(false) }
     var driveImportingFileId by remember { mutableStateOf("") }
     var driveFolderMessage by remember { mutableStateOf("") }
@@ -4717,6 +4718,7 @@ fun MyLiveTV() {
             try {
                 val files = fetchPublicDrivePlaylistFiles(driveFolderUrl)
                 driveFolderFiles = files
+                selectedDriveFileIds = emptySet()
                 driveFolderMessage = if (files.isEmpty()) "Tiada fail .m3u atau .m3u8 ditemui. Semak perkongsian folder." else "✓ ${files.size} playlist ditemui. Pilih fail untuk import."
             } catch (e: Exception) { driveFolderMessage = e.message ?: "Gagal membaca folder." }
             finally { driveFolderLoading = false }
@@ -4741,6 +4743,54 @@ fun MyLiveTV() {
             finally { driveImportingFileId = "" }
         }
     }
+    fun importSelectedDrivePlaylists() {
+        val selectedFiles = driveFolderFiles.filter { it.id in selectedDriveFileIds }
+        if (selectedFiles.isEmpty() || driveImportingFileId.isNotBlank()) {
+            driveFolderMessage = "Sila tick sekurang-kurangnya satu playlist."
+            return
+        }
+        driveImportingFileId = "BATCH"
+        scope.launch {
+            var updatedPlaylists = playlists
+            val addedItems = mutableListOf<PlaylistSource>()
+            val failedNames = mutableListOf<String>()
+            val folderId = if (folders.any { it.id == newPlaylistFolderId }) newPlaylistFolderId else ""
+            selectedFiles.forEachIndexed { index, file ->
+                driveFolderMessage = "Mengimport ${index + 1}/${selectedFiles.size}: ${file.name}"
+                try {
+                    val url = verifyPublicDrivePlaylist(file.id)
+                    if (updatedPlaylists.any { it.url.equals(url, true) }) {
+                        failedNames.add("${file.name} (sudah ada)")
+                    } else {
+                        val item = PlaylistSource(
+                            System.currentTimeMillis().toString() + "_" + index,
+                            file.name.substringBeforeLast(".").ifBlank { file.name },
+                            url,
+                            folderId = folderId
+                        )
+                        updatedPlaylists = updatedPlaylists + item
+                        addedItems.add(item)
+                    }
+                } catch (e: Exception) {
+                    failedNames.add(file.name)
+                }
+            }
+            if (addedItems.isNotEmpty()) {
+                playlists = updatedPlaylists
+                savePlaylists(context, updatedPlaylists)
+                val tabs = syncedHeaderTabs + addedItems.map { "${TAB_PREFIX_PLAYLIST}${it.id}" }
+                headerTabOrder = tabs
+                saveHeaderTabOrder(context, tabs)
+                if (folderId.isNotBlank()) expandedFolderIds = expandedFolderIds + folderId
+            }
+            driveFolderMessage = "Selesai: ${addedItems.size} playlist ditambah" +
+                if (failedNames.isNotEmpty()) ". ${failedNames.size} gagal atau sudah ada." else "."
+            toastMessage = "✓ ${addedItems.size} playlist Google Drive diimport."
+            driveImportingFileId = ""
+            selectedDriveFileIds = emptySet()
+        }
+    }
+
     fun addPlaylist() {
         val name = newPlaylistName.trim()
         val rawUrl = newPlaylistUrl.trim()
@@ -8404,10 +8454,29 @@ fun MyLiveTV() {
                                 }
                             }
                             if (driveFolderMessage.isNotBlank()) Text(driveFolderMessage, color = if (driveFolderMessage.startsWith("✓")) Color(0xFF65E6A5) else Color(0xFFFFC266), fontSize = 11.sp)
+                            if (driveFolderFiles.isNotEmpty()) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("Dipilih: ${selectedDriveFileIds.size}/${driveFolderFiles.size}", color = Accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TextButton(onClick = { selectedDriveFileIds = driveFolderFiles.map { it.id }.toSet() }, enabled = driveImportingFileId.isBlank()) { Text("Pilih Semua", fontSize = 10.sp, color = Accent) }
+                                        TextButton(onClick = { selectedDriveFileIds = emptySet() }, enabled = driveImportingFileId.isBlank()) { Text("Nyahpilih", fontSize = 10.sp, color = Color(0xFFB8C7DC)) }
+                                    }
+                                }
+                            }
                             driveFolderFiles.forEach { file ->
-                                Row(Modifier.fillMaxWidth().background(CardBg, RoundedCornerShape(8.dp)).padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(Modifier.fillMaxWidth().background(CardBg, RoundedCornerShape(8.dp)).clickable(enabled = driveImportingFileId.isBlank()) {
+                                    selectedDriveFileIds = if (file.id in selectedDriveFileIds) selectedDriveFileIds - file.id else selectedDriveFileIds + file.id
+                                }.padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Checkbox(checked = file.id in selectedDriveFileIds, onCheckedChange = { checked ->
+                                        selectedDriveFileIds = if (checked) selectedDriveFileIds + file.id else selectedDriveFileIds - file.id
+                                    }, enabled = driveImportingFileId.isBlank(), colors = CheckboxDefaults.colors(checkedColor = Accent, uncheckedColor = Color(0xFF91A4C0)))
                                     Column(Modifier.weight(1f)) { Text(file.name, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold); Text("Google Drive • Playlist M3U", color = Color(0xFF91A4C0), fontSize = 9.sp) }
                                     Button(onClick = { importDrivePlaylistFile(file) }, enabled = driveImportingFileId.isBlank(), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF087B59))) { Text(if (driveImportingFileId == file.id) "..." else "IMPORT", fontSize = 10.sp) }
+                                }
+                            }
+                            if (selectedDriveFileIds.isNotEmpty()) {
+                                Button(onClick = { importSelectedDrivePlaylists() }, enabled = driveImportingFileId.isBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF087B59))) {
+                                    Text(if (driveImportingFileId == "BATCH") "MENGIMPORT..." else "IMPORT PILIHAN (${selectedDriveFileIds.size})", color = Color.White, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
