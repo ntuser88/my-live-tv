@@ -83,6 +83,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.nativeKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -4340,6 +4341,21 @@ fun MyLiveTV() {
         return true
     }
 
+    fun navigateChannelByStep(step: Int) {
+        if (hasModalOpen || isSearchTypingMode || currentChannel == null) return
+        val list = filteredChannels.ifEmpty { activeChannelList }
+        if (list.isEmpty()) return
+        val currentIndex = list.indexOfFirst { isSameChannel(it, currentChannel!!) }
+        if (currentIndex < 0) return
+        val targetIndex = (currentIndex + step).coerceIn(0, list.lastIndex)
+        if (targetIndex == currentIndex) return
+        val target = list[targetIndex]
+        numberDialBuffer = ""
+        playChannel(target, closeDrawerAfter = !showDrawer)
+        pendingNumberNavChannel = target
+        toastMessage = "📺 \${target.name}"
+    }
+
     fun handleRemoteDigitPress(digit: Int) {
         if (hasModalOpen || isSearchTypingMode) return
         if (numberDialBuffer.length >= 4) {
@@ -7229,6 +7245,16 @@ fun MyLiveTV() {
             .background(DarkBg)
             .onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown && !hasModalOpen && !isSearchTypingMode) {
+                    when (event.nativeKeyEvent.keyCode) {
+                        android.view.KeyEvent.KEYCODE_CHANNEL_UP -> {
+                            navigateChannelByStep(1)
+                            return@onPreviewKeyEvent true
+                        }
+                        android.view.KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                            navigateChannelByStep(-1)
+                            return@onPreviewKeyEvent true
+                        }
+                    }
                     val digit = extractDigitFromComposeKey(event.key)
                     if (digit != null) {
                         handleRemoteDigitPress(digit)
@@ -7247,19 +7273,7 @@ fun MyLiveTV() {
 
             Box(modifier = Modifier.fillMaxSize()) {
                 BackHandler(enabled = !hasModalOpen) {
-                    when {
-                        isSearchTypingMode -> {
-                            isSearchTypingMode = false
-                            keyboardController?.hide()
-                        }
-                        webFullscreen -> mainActivity?.hideWebCustomView()
-                        showDrawer && currentChannel != null -> showDrawer = false
-                        !showDrawer -> {
-                            showDrawer = true
-                            showOverlayControls = true
-                        }
-                        else -> showExitDialog = true
-                    }
+                    showExitDialog = true
                 }
 
                 if (isLandscape) {
@@ -7295,8 +7309,8 @@ fun MyLiveTV() {
                             if (currentChannel != null && showOverlayControls) {
                                 Row(
                                     modifier = Modifier
-                                        .align(Alignment.TopStart)
-                                        .padding(10.dp),
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 34.dp, end = 10.dp),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -7338,13 +7352,13 @@ fun MyLiveTV() {
                                     )
 
                                     OverlayIconButton(
-                                        label = "🔊 AUDIO",
+                                        label = "🔊",
                                         active = selectedAudioTrackId.isNotBlank(),
                                         onClick = { openAudioOptionDialog() }
                                     )
 
                                     OverlayIconButton(
-                                        label = "⛶ FULL",
+                                        label = "⛶",
                                         onClick = { toggleFullscreen(true) }
                                     )
                                 }
@@ -7377,8 +7391,8 @@ fun MyLiveTV() {
                             if (currentChannel != null && showOverlayControls) {
                                 Row(
                                     modifier = Modifier
-                                        .align(Alignment.TopStart)
-                                        .padding(8.dp),
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 34.dp, end = 8.dp),
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -7467,8 +7481,8 @@ fun MyLiveTV() {
                         if (!showDrawer && showOverlayControls) {
                             Row(
                                 modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(12.dp),
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 12.dp, end = 12.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -7523,7 +7537,7 @@ fun MyLiveTV() {
                                 }
 
                                 OverlayIconButton(
-                                    label = "⤢ EXIT FULL",
+                                    label = "⛶",
                                     onClick = { toggleFullscreen(false) }
                                 )
                             }
