@@ -276,6 +276,8 @@ data class PlaylistSource(
     val epgUrl: String = ""
 )
 
+private data class DrivePlaylistFile(val id: String, val name: String)
+
 private data class BatchExportPayload(
     val fileName: String,
     val content: String
@@ -818,7 +820,60 @@ private fun detectChannelCategory(
     }
 }
 
-private fun normalizePlaylistUrl(rawUrl: String): String {
+private private fun extractGoogleDriveFolderId(rawUrl: String): String {
+    val patterns = listOf(
+        Regex("""drive\\.google\\.com/drive/(?:u/\\d+/)?folders/([a-zA-Z0-9_-]+)""", RegexOption.IGNORE_CASE),
+        Regex("""drive\\.google\\.com/(?:open|drive)/\\?id=([a-zA-Z0-9_-]+)""", RegexOption.IGNORE_CASE)
+    )
+    return patterns.firstNotNullOfOrNull { it.find(rawUrl.trim())?.groupValues?.getOrNull(1) }.orEmpty()
+}
+
+private suspend fun fetchPublicDrivePlaylistFiles(folderUrl: String): List<DrivePlaylistFile> = withContext(Dispatchers.IO) {
+    val folderId = extractGoogleDriveFolderId(folderUrl)
+    require(folderId.isNotBlank()) { "Pautan folder Google Drive tidak sah." }
+    val connection = (URL("https://drive.google.com/embeddedfolderview?id=$folderId#list").openConnection() as HttpURLConnection).apply {
+        instanceFollowRedirects = true; connectTimeout = 15000; readTimeout = 20000
+        setRequestProperty("User-Agent", DEFAULT_USER_AGENT)
+    }
+    try {
+        val code = connection.responseCode
+        if (code !in 200..299) error("Google Drive tidak dapat diakses (HTTP $code). Semak tetapan perkongsian folder.")
+        val html = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val found = linkedMapOf<String, DrivePlaylistFile>()
+        val anchors = Regex("""(?is)<a\\b[^>]*href="([^"]+)"[^>]*>(.*?)</a>""")
+        val ids = Regex("""(?:/file/d/|[?&]id=)([a-zA-Z0-9_-]{10,})""")
+        for (m in anchors.findAll(html)) {
+            val id = ids.find(m.groupValues[1].replace("&amp;", "&"))?.groupValues?.getOrNull(1) ?: continue
+            val name = m.groupValues[2].replace(Regex("<[^>]+>"), " ").replace("&amp;", "&").replace(Regex("\\s+"), " ").trim()
+            if (name.endsWith(".m3u", true) || name.endsWith(".m3u8", true)) found[id] = DrivePlaylistFile(id, name.ifBlank { "Playlist $id" })
+        }
+        if (found.isEmpty()) {
+            val entries = Regex("""(?is)data-id="([a-zA-Z0-9_-]{10,})"[^>]*>(.*?)</(?:div|a)>""")
+            for (m in entries.findAll(html)) {
+                val name = m.groupValues[2].replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
+                if (name.endsWith(".m3u", true) || name.endsWith(".m3u8", true)) found[m.groupValues[1]] = DrivePlaylistFile(m.groupValues[1], name)
+            }
+        }
+        found.values.toList()
+    } finally { connection.disconnect() }
+}
+
+private suspend fun verifyPublicDrivePlaylist(fileId: String): String = withContext(Dispatchers.IO) {
+    val endpoint = "https://drive.google.com/uc?export=download&id=$fileId"
+    val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+        instanceFollowRedirects = true; connectTimeout = 15000; readTimeout = 30000
+        setRequestProperty("User-Agent", DEFAULT_USER_AGENT)
+    }
+    try {
+        val code = connection.responseCode
+        if (code !in 200..299) error("Gagal memuat turun fail (HTTP $code).")
+        val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        if (!body.trimStart().startsWith("#EXTM3U", true)) error("Fail bukan playlist M3U yang boleh dibaca atau Google Drive memerlukan pengesahan muat turun.")
+        endpoint
+    } finally { connection.disconnect() }
+}
+
+fun normalizePlaylistUrl(rawUrl: String): String {
     val trimmed = rawUrl.trim()
     if (trimmed.startsWith("local://")) return trimmed
 
@@ -3125,6 +3180,12 @@ fun MyLiveTV() {
     var editFolderMessage by remember { mutableStateOf("") }
 
     var showAddDialog by remember { mutableStateOf(false) }
+    var showDriveFolderDialog by remember { mutableStateOf(false) }
+    var driveFolderUrl by remember { mutableStateOf("") }
+    var driveFolderFiles by remember { mutableStateOf(emptyList<DrivePlaylistFile>()) }
+    var driveFolderLoading by remember { mutableStateOf(false) }
+    var driveImportingFileId by remember { mutableStateOf("") }
+    var driveFolderMessage by remember { mutableStateOf("") }
     var newPlaylistName by remember { mutableStateOf("") }
     var newPlaylistUrl by remember { mutableStateOf("") }
     var newPlaylistEpgUrl by remember { mutableStateOf("") }
@@ -3457,7 +3518,7 @@ fun MyLiveTV() {
     val hasModalOpen = showExitDialog || showDeleteAllBrokenDialog || showBrokenFolderOptionsDialog ||
         channelToAddTo != null || showCreateFolderDialog || editingFolder != null ||
         showExportDialog || channelToDelete != null ||
-        showAddDialog || editingPlaylist != null ||
+        showAddDialog || showDriveFolderDialog || editingPlaylist != null ||
         showSubtitleDialog || showAudioDialog
 
     LaunchedEffect(showDrawer, hasModalOpen) {
@@ -4649,6 +4710,37 @@ fun MyLiveTV() {
         applySubtitleUri(uri = uri, mimeHint = rawName, closeDialogOnSuccess = true)
     }
 
+    fun loadDriveFolderFiles() {
+        if (driveFolderUrl.isBlank()) { driveFolderMessage = "Sila tampal pautan folder Google Drive."; return }
+        driveFolderLoading = true; driveFolderMessage = "Sedang membaca folder..."; driveFolderFiles = emptyList()
+        scope.launch {
+            try {
+                val files = fetchPublicDrivePlaylistFiles(driveFolderUrl)
+                driveFolderFiles = files
+                driveFolderMessage = if (files.isEmpty()) "Tiada fail .m3u atau .m3u8 ditemui. Semak perkongsian folder." else "✓ ${files.size} playlist ditemui. Pilih fail untuk import."
+            } catch (e: Exception) { driveFolderMessage = e.message ?: "Gagal membaca folder." }
+            finally { driveFolderLoading = false }
+        }
+    }
+
+    fun importDrivePlaylistFile(file: DrivePlaylistFile) {
+        if (driveImportingFileId.isNotBlank()) return
+        driveImportingFileId = file.id; driveFolderMessage = "Mengesahkan ${file.name}..."
+        scope.launch {
+            try {
+                val url = verifyPublicDrivePlaylist(file.id)
+                if (playlists.any { it.url.equals(url, true) }) { driveFolderMessage = "Playlist ini sudah ditambah."; return@launch }
+                val folderId = if (folders.any { it.id == newPlaylistFolderId }) newPlaylistFolderId else ""
+                val item = PlaylistSource(System.currentTimeMillis().toString(), file.name.substringBeforeLast(".").ifBlank { file.name }, url, folderId = folderId)
+                playlists = playlists + item; savePlaylists(context, playlists)
+                val tabs = syncedHeaderTabs + "$TAB_PREFIX_PLAYLIST${item.id}"
+                headerTabOrder = tabs; saveHeaderTabOrder(context, tabs)
+                if (folderId.isNotBlank()) expandedFolderIds = expandedFolderIds + folderId
+                showDriveFolderDialog = false; driveFolderMessage = ""; toastMessage = "✓ Playlist Google Drive ditambah."
+            } catch (e: Exception) { driveFolderMessage = e.message ?: "Gagal mengimport playlist." }
+            finally { driveImportingFileId = "" }
+        }
+    }
     fun addPlaylist() {
         val name = newPlaylistName.trim()
         val rawUrl = newPlaylistUrl.trim()
@@ -7018,6 +7110,12 @@ fun MyLiveTV() {
                             newPlaylistFolderId = ""
                             showAddDialog = true
                         },
+                        Triple("☁ IMPORT FOLDER GOOGLE DRIVE", Color(0xFF285B86)) {
+                            driveFolderUrl = ""
+                            driveFolderFiles = emptyList()
+                            driveFolderMessage = ""
+                            showDriveFolderDialog = true
+                        },
                         Triple("↑ UPLOAD FAIL M3U", Color(0xFF17617D)) {
                             filePickerLauncher.launch(arrayOf("*/*"))
                         },
@@ -8286,6 +8384,37 @@ fun MyLiveTV() {
                 )
             }
 
+            // DIALOG IMPORT FOLDER GOOGLE DRIVE PUBLIC
+            if (showDriveFolderDialog) {
+                val selectableFolders = folders.filterNot { it.id == BROKEN_FOLDER_ID }
+                AlertDialog(
+                    onDismissRequest = { if (!driveFolderLoading && driveImportingFileId.isBlank()) showDriveFolderDialog = false },
+                    containerColor = Color(0xFF10192B), titleContentColor = Color.White, textContentColor = Color(0xFFD0DCEB),
+                    title = { Text("Import Folder Google Drive", fontSize = 15.sp, fontWeight = FontWeight.ExtraBold) },
+                    text = {
+                        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Folder mesti dikongsi sebagai Sesiapa sahaja yang mempunyai pautan. Tiada log masuk diperlukan.", color = Color(0xFFB8C7DC), fontSize = 11.sp)
+                            OutlinedTextField(value = driveFolderUrl, onValueChange = { driveFolderUrl = it; driveFolderMessage = ""; driveFolderFiles = emptyList() }, label = { Text("Pautan Folder Google Drive") }, placeholder = { Text("https://drive.google.com/drive/folders/...") }, singleLine = true, colors = fieldColors, modifier = Modifier.fillMaxWidth())
+                            Button(onClick = { loadDriveFolderFiles() }, enabled = !driveFolderLoading && driveImportingFileId.isBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Accent)) { Text(if (driveFolderLoading) "Membaca Folder..." else "PAPAR FAIL PLAYLIST", color = Color.Black, fontWeight = FontWeight.Bold) }
+                            if (selectableFolders.isNotEmpty()) {
+                                Text("Simpan dalam folder aplikasi (pilihan):", color = FolderPurple, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Box(Modifier.background(if (newPlaylistFolderId.isBlank()) SelectedChannelBg else CardBg, RoundedCornerShape(8.dp)).clickable { newPlaylistFolderId = "" }.padding(8.dp)) { Text("Tiada", color = Color.White, fontSize = 10.sp) }
+                                    selectableFolders.forEach { folder -> Box(Modifier.background(if (newPlaylistFolderId == folder.id) Color(0xFF392363) else CardBg, RoundedCornerShape(8.dp)).clickable { newPlaylistFolderId = folder.id }.padding(8.dp)) { Text(folder.name, color = FolderPurple, fontSize = 10.sp) } }
+                                }
+                            }
+                            if (driveFolderMessage.isNotBlank()) Text(driveFolderMessage, color = if (driveFolderMessage.startsWith("✓")) Color(0xFF65E6A5) else Color(0xFFFFC266), fontSize = 11.sp)
+                            driveFolderFiles.forEach { file ->
+                                Row(Modifier.fillMaxWidth().background(CardBg, RoundedCornerShape(8.dp)).padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Column(Modifier.weight(1f)) { Text(file.name, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold); Text("Google Drive • Playlist M3U", color = Color(0xFF91A4C0), fontSize = 9.sp) }
+                                    Button(onClick = { importDrivePlaylistFile(file) }, enabled = driveImportingFileId.isBlank(), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF087B59))) { Text(if (driveImportingFileId == file.id) "..." else "IMPORT", fontSize = 10.sp) }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = { showDriveFolderDialog = false }, enabled = !driveFolderLoading && driveImportingFileId.isBlank()) { Text("Tutup", color = Accent) } }
+                )
+            }
             // DIALOG EDIT PLAYLIST
             if (editingPlaylist != null) {
                 val target = editingPlaylist!!
