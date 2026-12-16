@@ -7289,6 +7289,9 @@ fun MyLiveTV() {
                     showExitDialog = true
                 }
 
+                // Paparan asas hanya aktif apabila bukan fullscreen.
+                // Elakkan dua PlayerView berkongsi ExoPlayer serentak.
+                if (!isFullscreen) {
                 if (isLandscape) {
                     Row(modifier = Modifier.fillMaxSize()) {
                         ChannelAndPlaylistPanel(
@@ -7399,6 +7402,7 @@ fun MyLiveTV() {
                                 .fillMaxWidth()
                         )
                     }
+                }
                 }
 
                 if (isFullscreen) {
